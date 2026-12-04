@@ -12,6 +12,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
@@ -27,9 +28,11 @@ import kotlin.random.Random
 /**
  * Lightweight animated desktop-pet player.
  *
- * Each WebP is a 10x10 sprite sheet (100 frames at 10 fps) extracted from the
- * dsh-pet project's WebM animations. Only the current sheet is decoded, so the
- * memory footprint stays around one bitmap instead of all six.
+ * Each WebP is a 10x10 sprite sheet: 100 frames of 120x144 at 10 fps. The
+ * source clips are 10.04s pulled at 10 fps, so 100 frames is exactly one full
+ * action — the earlier 10x5 sheets only carried the first 5s and every clip
+ * visibly stopped mid-motion. Rebuilt by `tools/make_pet.py`.
+ * Only the current sheet is decoded, so the footprint stays at one bitmap.
  */
 private val PET_SHEETS = (1..30).map { "pet_%02d.webp".format(it) }
 private const val PET_IDLE = "pet_idle.webp"
@@ -84,8 +87,8 @@ fun PetView(modifier: Modifier = Modifier) {
         val bitmap = image
         if (bitmap != null) {
             Canvas(Modifier.fillMaxSize()) {
-                // Idle is a single 100x120 image; actions are 10x10 sheets.
-                val isSheet = bitmap.width >= 1000
+                // Idle is a single 120x144 image; actions are 10x10 sheets.
+                val isSheet = bitmap.width >= 120 * 2
                 val frameW = if (isSheet) bitmap.width / PET_COLUMNS else bitmap.width
                 val frameH = if (isSheet) bitmap.height / PET_ROWS else bitmap.height
                 val srcCol = if (isSheet) frame % PET_COLUMNS else 0
@@ -102,6 +105,9 @@ fun PetView(modifier: Modifier = Modifier) {
                         ((size.height - dstH) / 2f).toInt(),
                     ),
                     dstSize = IntSize(dstW, dstH),
+                    // Mipmapped sampling: downscaling 200x240 to a 54dp badge
+                    // with bilinear alone gives shimmering edges.
+                    filterQuality = FilterQuality.Medium,
                 )
             }
         }

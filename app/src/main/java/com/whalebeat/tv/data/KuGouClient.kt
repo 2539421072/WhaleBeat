@@ -80,69 +80,386 @@ class KuGouClient(context: Context) {
     // Public API
     // ---------------------------------------------------------------------
 
-    suspend fun homeFeed(): HomeFeed = coroutineScope {
-        val discover = async { runCatching { discoverSongs() }.getOrDefault(emptyList()) }
-        val lists = async { runCatching { playlists() }.getOrDefault(emptyList()) }
-        val rankList = async { runCatching { ranks() }.getOrDefault(emptyList()) }
-        val fresh = async { runCatching { newSongs() }.getOrDefault(emptyList()) }
-        HomeFeed(
-            discover = discover.await(),
-            playlists = lists.await(),
-            ranks = rankList.await(),
-            newSongs = fresh.await(),
-        )
+    suspend fun homeFeed(force: Boolean = false): HomeFeed = coroutineScope {
+        val daily = async { runCatching { dailySongs(force) }.getOrDefault(emptyList()) }
+        HomeFeed(daily = daily.await())
     }
 
-    suspend fun discoverSongs(): List<Song> {
+    /**
+     * 每日推荐（30 首，按账号每天刷新）。
+     *
+     * 走的是 everydayrec 这个 router：`POST /everyday_song_recommend`，
+     * header `x-router: everydayrec.service.kugou.com`。之前首页用的是
+     * `home_discover_rec`（首页猜你喜欢），那是通用推荐流，不是每天 0 点给你
+     * 重算的「每日推荐」，所以推荐出来的歌对不上号。
+     */
+    suspend fun dailySongs(force: Boolean = false): List<Song> {
+        // 上游这份列表在同一天里并不保证稳定（没登录时更是每次请求重新算），
+        // 而「每日推荐」的产品语义是「今天就是这 30 首」。所以按 账号+日期 落一份
+        // 本地缓存，当天只取一次，跨天自动失效。
+        val cacheKey = "daily_${userId}_${todayStamp()}"
+        if (!force) prefs.getString(cacheKey, null)?.let { cached ->
+            runCatching { decodeSongs(cached) }
+                .getOrNull()
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { return it }
+        }
+
         val body = JSONObject().apply {
-            put("support", "only_song")
-            put("userid", userId)
-            put("recall_type", "song")
-            put("today_play_num", 0)
-            put("pagesize", 8)
-            put("go_ky_extra", JSONArray().apply {
-                put(JSONObject().put("key", "network").put("val", "2"))
-                put(JSONObject().put("key", "play_mode").put("val", "2"))
-                put(JSONObject().put("key", "no_mv_ret").put("val", "1"))
-            })
+            put("platform", "android")
+            put("userid", if (userId > 0) userId.toString() else "0")
         }
         val json = post(
-            path = "/homediscoverrec/v1/client/home_discover_rec",
-            query = linkedMapOf(
-                "module_key" to "home_discover_rec",
-                "module_id" to "1",
-                "area_code" to "1",
-                "platform" to "android",
-                "userid" to userId.toString(),
-                "clientver" to "20809",
-            ),
+            path = "/everyday_song_recommend",
+            query = emptyMap(),
             body = body.toString(),
+            router = "everydayrec.service.kugou.com",
         )
-        val items = json.optJSONObject("data")?.optJSONArray("items") ?: return emptyList()
-        val songs = ArrayList<Song>()
+        val data = json.optJSONObject("data") ?: return emptyList()
+        val items = data.optJSONArray("song_list")
+            ?: data.optJSONArray("songs")
+            ?: return emptyList()
+        val songs = ArrayList<Song>(items.length())
         for (i in 0 until items.length()) {
-            val info = items.optJSONObject(i)?.optJSONObject("song_info") ?: continue
-            val hash = info.firstNonBlank("hash_128", "hash_320", "hash_flac")
+            val info = items.optJSONObject(i) ?: continue
+            val hash = info.firstNonBlank("hash_128", "hash", "hash_320")
             if (hash.isBlank()) continue
+            // 这个接口的时长是「秒」，别的接口给的是毫秒，统一成毫秒。
+            val length = info.long("timelength_320", "timelength", "time_length")
             songs += Song(
-                id = info.text("mixsongid", "songid", "album_audio_id"),
+                id = info.text("mixsongid", "album_audio_id", "songid"),
                 hash = hash,
-                albumAudioId = info.long("album_audio_id", "mixsongid"),
-                albumId = info.long("ori_album_id", "album_id"),
+                albumAudioId = info.long("album_audio_id", "mixsongid", "songid"),
+                albumId = info.long("album_id"),
                 title = info.text("songname").ifBlank { "未知歌曲" },
                 artist = info.text("author_name").ifBlank { "未知歌手" },
                 album = info.text("album_name"),
-                durationMs = info.long("timelength_128", "timelength_320", "timelength"),
-                coverUrl = info.text("album_cover").ifBlank { null },
-                privilege = when {
-                    info.has("privilege") -> info.optInt("privilege", 10)
-                    info.has("privilege_128") -> info.optInt("privilege_128", 10)
-                    else -> 10
-                },
-                source = "discover",
+                durationMs = if (length in 1..9_999) length * 1000 else length,
+                coverUrl = info.firstNonBlank("sizable_cover", "album_cover", "img").ifBlank { null },
+                privilege = info.int("privilege").takeIf { it != 0 } ?: 10,
+                source = "daily",
             )
         }
+        if (songs.isNotEmpty()) {
+            prefs.edit().putString(cacheKey, encodeSongs(songs)).apply()
+        }
         return songs
+    }
+
+    /**
+     * 猜你喜欢 = 酷狗的私人 FM（`/v2/personal_recommend`，router
+     * `persnfm.service.kugou.com`）。一次只回 5 首，`rec_song_info.rec_desc`
+     * 是"根据你的听歌口味推荐"这类文案，正好当卡片副标题用。
+     *
+     * 想凑够 [target] 首（和日推一样 30 首）只能连着要多轮——服务端每调一次
+     * 就往下吐 5 首，跟 App 里往下滑是一个行为。停在"某一轮全是重复"或
+     * [MAX_ROUNDS] 轮为止，免得接口出问题时无限请求。
+     *
+     * 注意 `key` 是 `md5(appid + SIGN_KEY + clientver + clienttime)`，
+     * 服务端靠它验客户端时间，缺了直接 20010。
+     */
+    suspend fun guessYouLike(target: Int = 30): GuessFeed {
+        val out = ArrayList<Song>()
+        val seen = HashSet<String>()
+        var note = ""
+        var deadRounds = 0
+        repeat(MAX_GUESS_ROUNDS) {
+            if (out.size >= target) return@repeat
+            val before = out.size
+            val one = runCatching { guessBatch() }.getOrElse {
+                android.util.Log.e("WhaleBeat", "guessYouLike failed: ${it.message}", it)
+                GuessFeed()
+            }
+            if (note.isBlank()) note = one.note
+            for (song in one.songs) {
+                if (out.size >= target) break
+                if (seen.add(song.hash)) out += song
+            }
+            if (out.size == before) deadRounds++
+            if (deadRounds >= 2) return GuessFeed(out, note)
+        }
+        return GuessFeed(out, note)
+    }
+
+    /** 拉一轮私人 FM（5 首）。 */
+    private suspend fun guessBatch(): GuessFeed {        val stamp = System.currentTimeMillis()
+        val body = JSONObject().apply {
+            put("appid", APP_ID)
+            put("clienttime", stamp)
+            put("mid", mid)
+            put("action", "play")
+            put("recommend_source_locked", 0)
+            put("song_pool_id", 0)
+            put("callerid", 0)
+            put("m_type", 1)
+            put("platform", "android")
+            put("area_code", 1)
+            put("remain_songcnt", 0)
+            put("clientver", CLIENT_VER)
+            put("is_overplay", 0)
+            put("mode", "normal")
+            put("fakem", "ca981cfc583a4c37f28d2d49000013c16a0a")
+            put("key", signParamsKey(stamp.toString()))
+            if (userId > 0) {
+                put("userid", userId)
+                put("kguid", userId)
+            }
+            if (userToken.isNotBlank()) put("token", userToken)
+        }
+        val json = post(
+            path = "/v2/personal_recommend",
+            query = emptyMap(),
+            body = body.toString(),
+            router = "persnfm.service.kugou.com",
+        )
+        val data = json.optJSONObject("data") ?: return GuessFeed()
+        val arr = data.optJSONArray("song_list") ?: return GuessFeed()
+        val out = ArrayList<Song>()
+        val seen = HashSet<String>()
+        var note = ""
+        for (i in 0 until arr.length()) {
+            val info = arr.optJSONObject(i) ?: continue
+            val hash = info.firstNonBlank("hash", "hash_320", "hash_128", "hash_flac")
+            if (hash.isBlank() || !seen.add(hash)) continue
+            if (note.isBlank()) {
+                note = info.optJSONObject("rec_song_info")
+                    ?.firstNonBlank("rec_desc", "rec_desc2")
+                    .orEmpty()
+            }
+            val seconds = info.long("time_length", "timelength")
+            out += Song(
+                id = info.text("mixsongid", "songid"),
+                hash = hash,
+                albumAudioId = info.long("mixsongid", "songid"),
+                albumId = info.long("album_id"),
+                title = info.text("songname").ifBlank { "未知歌曲" },
+                artist = info.text("author_name").ifBlank { "未知歌手" },
+                album = "",
+                durationMs = if (seconds > 0) seconds * 1000L else info.long("timelength_320"),
+                coverUrl = info.optJSONObject("trans_param")?.text("union_cover").orEmpty()
+                    .ifBlank { null },
+                privilege = if (info.has("privilege")) info.optInt("privilege", 10) else 10,
+                source = "guess",
+            )
+        }
+        return GuessFeed(songs = out, note = note)
+    }
+
+    /**
+     * 把一首歌加进账号的「我喜欢」（就是列表里那个固定的 listid=2 的歌单）。
+     * 返回 null 表示成功，否则是给人看的失败原因。
+     *
+     * 上游是 `POST /cloudlist.service/v6/add_song`，body 里每个资源只要给
+     * name/hash/album_id/mixsongid，服务端会自己去匹配音频。
+     */
+    suspend fun addSongToFavorites(song: Song): String? {
+        if (userToken.isBlank() || userId <= 0) return "先登录酷狗账号"
+        val listId = favoriteListId()
+        val resource = JSONObject().apply {
+            put("number", 1)
+            put("name", "${song.artist} - ${song.title}")
+            put("hash", song.hash)
+            put("size", 0)
+            put("sort", 0)
+            put("timelen", song.durationMs)
+            put("bitrate", 0)
+            put("album_id", song.albumId)
+            put("mixsongid", song.albumAudioId)
+        }
+        val body = JSONObject().apply {
+            put("userid", userId)
+            put("token", userToken)
+            put("listid", listId)
+            put("list_ver", 0)
+            put("type", 0)
+            put("slow_upload", 1)
+            put("scene", "false;null")
+            put("data", JSONArray().put(resource))
+        }
+        val stamp = System.currentTimeMillis() / 1000
+        return runCatching {
+            val json = post(
+                // 上游是 https://cloudlist.service.kugou.com/v6/add_song。
+                // 这里只能写 /v6/add_song，域名靠 router 选；把它拼进 path
+                // 会打到 gateway 的 404。
+                path = "/v6/add_song",
+                query = linkedMapOf(
+                    "last_time" to stamp.toString(),
+                    "last_area" to "gztx",
+                ),
+                body = body.toString(),
+                router = "cloudlist.service.kugou.com",
+            )
+            val status = json.optInt("status", 1)
+            val code = json.optInt("error_code", 0)
+            if (status == 1 && code == 0) {
+                null
+            } else {
+                json.firstNonBlank("error", "errmsg", "msg", "error_msg")
+                    .ifBlank { "加入失败（$code）" }
+            }
+        }.getOrElse { it.message ?: "加入失败" }
+    }
+
+    /** 「我喜欢」的 listid。正常是 2，登录信息异常时退到 2，实在不行就让上游报错。 */
+    private suspend fun favoriteListId(): Long {
+        val cached = runCatching { userPlaylists() }.getOrDefault(emptyList())
+            .firstOrNull { it.title.trim() == "我喜欢" }?.listId?.takeIf { it > 0 }
+        return cached ?: 2L
+    }
+
+    /**
+     * 读一遍「我喜欢」，建成 `hash -> fileid` 的表。
+     *
+     * 加歌只要 hash，**删歌要的是这首歌在这个歌单里的 fileid**（不是 hash、
+     * 也不是 mixsongid），所以想在播放页做「红心可点掉」，就必须先把这张表
+     * 拿到手。一首歌一页 120 条，500 首大概 5 个请求，只在第一次用到时拉一次。
+     */
+    suspend fun favoriteIndex(): Map<String, Long> {
+        if (userToken.isBlank() || userId <= 0) return emptyMap()
+        val listId = favoriteListId()
+        val index = HashMap<String, Long>()
+        var total = Int.MAX_VALUE
+        for (page in 1..MAX_SONG_PAGES) {
+            val body = JSONObject().apply {
+                put("listid", listId)
+                put("userid", userId)
+                put("type", 0)
+                put("page", page)
+                put("pagesize", 120)
+                put("area_code", 1)
+                put("allplatform", 1)
+                put("show_cover", 0)
+                put("token", userToken)
+            }
+            val json = try {
+                post(
+                    path = "/v4/get_list_all_file_v3",
+                    query = emptyMap(),
+                    body = body.toString(),
+                    router = "cloudlist.service.kugou.com",
+                )
+            } catch (e: Exception) {
+                android.util.Log.e("WhaleBeat", "favoriteIndex page $page: ${e.message}", e)
+                break
+            }
+            val data = json.optJSONObject("data") ?: json
+            if (page == 1) {
+                val count = data.optJSONObject("list_info")?.int("count", "song_count") ?: 0
+                if (count > 0) total = count
+            }
+            val arr = data.optJSONArray("info")
+                ?: data.optJSONArray("songs")
+                ?: data.optJSONArray("list")
+                ?: break
+            var added = 0
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val hash = item.firstNonBlank("hash", "filehash", "FileHash")
+                val fileId = item.long("fileid", "file_id", "kv_id", "fileId")
+                if (hash.isBlank() || fileId <= 0) continue
+                index[hash] = fileId
+                added++
+            }
+            if (added == 0 || arr.length() < 120 || index.size >= total) break
+        }
+        return index
+    }
+
+    /**
+     * 把一首歌从「我喜欢」删掉。参数是 [favoriteIndex] 里拿到的 fileid。
+     * 返回 null 表示成功。
+     */
+    suspend fun removeSongFromFavorites(fileId: Long): String? {
+        if (userToken.isBlank() || userId <= 0) return "先登录酷狗账号"
+        if (fileId <= 0) return "没拿到这首歌的歌单 ID"
+        val body = JSONObject().apply {
+            put("listid", favoriteListId())
+            put("userid", userId)
+            put("token", userToken)
+            put("type", 0)
+            put("list_ver", 0)
+            put(
+                "data",
+                JSONArray().put(JSONObject().put("fileid", fileId)),
+            )
+        }
+        return runCatching {
+            val json = post(
+                path = "/v4/delete_songs",
+                query = emptyMap(),
+                body = body.toString(),
+                router = "cloudlist.service.kugou.com",
+            )
+            val status = json.optInt("status", 1)
+            val code = json.optInt("error_code", 0)
+            if (status == 1) {
+                null
+            } else {
+                json.firstNonBlank("error", "errmsg", "msg", "error_msg")
+                    .ifBlank { "移出失败（$code）" }
+            }
+        }.getOrElse { it.message ?: "移出失败" }
+    }
+
+    /** 刚加进去的歌，回头从歌单第一页把它的 fileid 捞回来（新歌排在最前）。 */
+    suspend fun favoriteFileIdOf(hash: String): Long? =
+        runCatching { favoriteIndex()[hash] }.getOrNull()
+
+    private fun todayStamp(): String {
+        val cal = java.util.Calendar.getInstance()
+        return String.format(
+            java.util.Locale.US,
+            "%04d%02d%02d",
+            cal.get(java.util.Calendar.YEAR),
+            cal.get(java.util.Calendar.MONTH) + 1,
+            cal.get(java.util.Calendar.DAY_OF_MONTH),
+        )
+    }
+
+    private fun encodeSongs(songs: List<Song>): String {
+        val arr = JSONArray()
+        for (song in songs) {
+            arr.put(
+                JSONObject().apply {
+                    put("id", song.id)
+                    put("hash", song.hash)
+                    put("aaid", song.albumAudioId)
+                    put("aid", song.albumId)
+                    put("t", song.title)
+                    put("ar", song.artist)
+                    put("al", song.album)
+                    put("d", song.durationMs)
+                    put("c", song.coverUrl.orEmpty())
+                    put("p", song.privilege)
+                },
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun decodeSongs(raw: String): List<Song> {
+        val arr = JSONArray(raw)
+        val out = ArrayList<Song>(arr.length())
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val hash = item.optString("hash")
+            if (hash.isBlank()) continue
+            out += Song(
+                id = item.optString("id"),
+                hash = hash,
+                albumAudioId = item.optLong("aaid"),
+                albumId = item.optLong("aid"),
+                title = item.optString("t"),
+                artist = item.optString("ar"),
+                album = item.optString("al"),
+                durationMs = item.optLong("d"),
+                coverUrl = item.optString("c").ifBlank { null },
+                privilege = item.optInt("p", 10),
+                source = "daily",
+            )
+        }
+        return out
     }
 
     suspend fun playlists(page: Int = 1, pageSize: Int = 24): List<Playlist> {
@@ -256,53 +573,91 @@ class KuGouClient(context: Context) {
     }
 
     private suspend fun userPlaylistSongs(playlist: Playlist, pageSize: Int): PlaylistDetail {
-        val body = JSONObject().apply {
-            put("listid", playlist.listId)
-            put("userid", userId)
-            put("type", 0)
-            put("page", 1)
-            put("pagesize", pageSize)
-            put("area_code", 1)
-            put("allplatform", 1)
-            put("show_cover", 1)
-            put("token", userToken)
-        }
-        val json = post(
-            path = "/v4/get_list_all_file_v3",
-            query = emptyMap(),
-            body = body.toString(),
-            router = "cloudlist.service.kugou.com",
-        )
-        val data = json.optJSONObject("data") ?: json
-        val info = data.optJSONObject("list_info")
-        val arr = data.optJSONArray("info")
-            ?: data.optJSONArray("songs")
-            ?: data.optJSONArray("list")
-            ?: json.optJSONArray("info")
-            ?: JSONArray()
         val songs = ArrayList<Song>()
-        for (i in 0 until arr.length()) {
-            val item = arr.optJSONObject(i) ?: continue
-            val hash = item.firstNonBlank("hash", "filehash", "FileHash")
-            if (hash.isBlank()) continue
-            val rawName = item.text("filename", "name", "songname", "SongName")
-            val split = splitArtistTitle(rawName)
-            val rawDuration = item.long("timelen", "duration", "Duration")
-            songs += Song(
-                id = item.text("album_audio_id", "mixsongid", "audio_id", "Audioid"),
-                hash = hash,
-                albumAudioId = item.long("album_audio_id", "mixsongid", "audioid", "audio_id"),
-                albumId = item.long("album_id", "AlbumID"),
-                title = cleanTrackTitle(
-                    item.text("songname", "SongName").ifBlank { split.second }.ifBlank { rawName },
-                ),
-                artist = item.text("author_name", "singer", "SingerName").ifBlank { split.first },
-                album = item.text("album_name", "AlbumName"),
-                durationMs = if (rawDuration in 1..999) rawDuration * 1000 else rawDuration,
-                coverUrl = item.firstNonBlank("cover", "imgurl", "album_img", "union_cover").ifBlank { null },
-                privilege = if (item.has("privilege")) item.optInt("privilege", 10) else 10,
-                source = "user-playlist",
+        // The cloud list carries its own ordering key. Keeping it alongside the
+        // songs lets us sort instead of guessing (see the fix below).
+        val orderKeys = ArrayList<Long>()
+        val seen = HashSet<String>()
+        var info: JSONObject? = null
+        var declaredTotal = 0
+
+        // #6 (reported): a 500-song playlist only ever showed 120, because this
+        // used to ask for page 1 / pagesize 120 and stop. The service never
+        // returns more than `pagesize` per call, so the only way to see the whole
+        // list is to walk the pages until `list_info.count` is reached.
+        for (page in 1..MAX_SONG_PAGES) {
+            val body = JSONObject().apply {
+                put("listid", playlist.listId)
+                put("userid", userId)
+                put("type", 0)
+                put("page", page)
+                put("pagesize", pageSize)
+                put("area_code", 1)
+                put("allplatform", 1)
+                put("show_cover", 1)
+                put("token", userToken)
+            }
+            val json = post(
+                path = "/v4/get_list_all_file_v3",
+                query = emptyMap(),
+                body = body.toString(),
+                router = "cloudlist.service.kugou.com",
             )
+            val data = json.optJSONObject("data") ?: json
+            if (info == null) {
+                info = data.optJSONObject("list_info")
+                declaredTotal = data.optJSONObject("list_info")?.int("count", "song_count") ?: 0
+                if (declaredTotal == 0) {
+                    declaredTotal = data.int("count", "song_count", "total", "total_count")
+                }
+            }
+            val arr = data.optJSONArray("info")
+                ?: data.optJSONArray("songs")
+                ?: data.optJSONArray("list")
+                ?: json.optJSONArray("info")
+                ?: JSONArray()
+            var added = 0
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val hash = item.firstNonBlank("hash", "filehash", "FileHash")
+                if (hash.isBlank()) continue
+                if (!seen.add(hash)) continue
+                val rawName = item.text("filename", "name", "songname", "SongName")
+                val split = splitArtistTitle(rawName)
+                val rawDuration = item.long("timelen", "duration", "Duration")
+                songs += Song(
+                    id = item.text("album_audio_id", "mixsongid", "audio_id", "Audioid"),
+                    hash = hash,
+                    albumAudioId = item.long("album_audio_id", "mixsongid", "audioid", "audio_id"),
+                    albumId = item.long("album_id", "AlbumID"),
+                    title = cleanTrackTitle(
+                        item.text("songname", "SongName").ifBlank { split.second }.ifBlank { rawName },
+                    ),
+                    artist = item.text("author_name", "singer", "SingerName").ifBlank { split.first },
+                    album = item.text("album_name", "AlbumName"),
+                    durationMs = if (rawDuration in 1..999) rawDuration * 1000 else rawDuration,
+                    coverUrl = item.firstNonBlank("cover", "imgurl", "album_img", "union_cover").ifBlank { null },
+                    privilege = if (item.has("privilege")) item.optInt("privilege", 10) else 10,
+                    source = "user-playlist",
+                )
+                orderKeys += item.long("sort", "sortid", "add_time", "addtime", "create_time")
+                added++
+            }
+            // Short page, empty page, or we have everything the service claims:
+            // any of the three means there is nothing left to fetch.
+            if (added == 0 || arr.length() < pageSize) break
+            if (declaredTotal in 1..songs.size) break
+        }
+
+        // #2 (reported): user playlists came back in reverse of what the app
+        // shows. The service returns newest-added first and never promises an
+        // order, so sort on its own key when every item carries one; otherwise
+        // fall back to flipping the list, which is what the official client
+        // effectively does.
+        val ordered = if (orderKeys.size == songs.size && orderKeys.all { it > 0 }) {
+            songs.indices.sortedBy { orderKeys[it] }.map { songs[it] }
+        } else {
+            songs.asReversed().toList()
         }
         val updated = playlist.copy(
             title = info?.text("name").orEmpty().ifBlank { playlist.title },
@@ -310,12 +665,12 @@ class KuGouClient(context: Context) {
             coverUrl = info?.firstNonBlank("pic", "imgurl")?.ifBlank { playlist.coverUrl }
                 ?: playlist.coverUrl,
             intro = info?.text("intro").orEmpty().ifBlank { playlist.intro },
-            songCount = info?.int("count", "song_count").takeIf { it != 0 } ?: songs.size,
+            songCount = if (declaredTotal > 0) declaredTotal else ordered.size,
         )
-        return PlaylistDetail(updated, songs)
+        return PlaylistDetail(updated, ordered)
     }
 
-    private suspend fun publicPlaylistSongs(id: String, pageSize: Int = 120): PlaylistDetail {
+    private suspend fun publicPlaylistSongs(id: String, pageSize: Int): PlaylistDetail {
         val params = linkedMapOf(
             "area_code" to "1",
             "begin_idx" to "0",
@@ -327,41 +682,80 @@ class KuGouClient(context: Context) {
             "pagesize" to pageSize.toString(),
             "global_collection_id" to id,
         )
-        val json = get("/pubsongs/v2/get_other_list_file_nofilt", params)
-        val data = json.optJSONObject("data") ?: throw KuGouApiException("歌单加载失败")
-        val info = data.optJSONObject("list_info")
-        val playlist = Playlist(
-            id = id,
-            title = info?.text("name").orEmpty().ifBlank { "歌单" },
-            creator = info?.text("list_create_username").orEmpty().ifBlank { "酷狗音乐" },
-            coverUrl = info?.firstNonBlank("pic", "flexible_cover")?.ifBlank { null },
-            playCount = info?.long("play_count") ?: 0,
-            intro = info?.text("intro").orEmpty(),
-            tags = info?.text("tags").orEmpty(),
-        )
-        val arr = data.optJSONArray("songs") ?: JSONArray()
         val songs = ArrayList<Song>()
-        for (i in 0 until arr.length()) {
-            val item = arr.optJSONObject(i) ?: continue
-            val rawName = item.text("name").ifBlank { item.text("filename") }
-            val split = splitArtistTitle(rawName)
-            val hash = item.text("hash")
-            if (hash.isBlank()) continue
-            songs += Song(
-                id = item.text("mixsongid", "audio_id"),
-                hash = hash,
-                albumAudioId = item.long("mixsongid", "add_mixsongid", "audio_id"),
-                albumId = item.long("album_id"),
-                title = split.second.ifBlank { rawName },
-                artist = split.first.ifBlank { item.text("singerinfo") },
-                album = item.optJSONObject("albuminfo")?.text("name").orEmpty(),
-                durationMs = item.long("timelen"),
-                coverUrl = item.text("cover").ifBlank { item.text("union_cover") }.ifBlank { null },
-                privilege = if (item.has("privilege")) item.optInt("privilege", 10) else 10,
-                source = "playlist",
-            )
+        val seen = HashSet<String>()
+        var playlist: Playlist? = null
+        var declaredTotal = 0
+
+        // Same #6 fix for public playlists: `begin_idx` walks the list.
+        for (page in 0 until MAX_SONG_PAGES) {
+            params["begin_idx"] = (page * pageSize).toString()
+            val json = try {
+                get("/pubsongs/v2/get_other_list_file_nofilt", params)
+            } catch (e: Exception) {
+                if (page == 0) throw e else break
+            }
+            val data = json.optJSONObject("data")
+            if (data == null) {
+                if (page == 0) throw KuGouApiException("歌单加载失败") else break
+            }
+            val info = data!!.optJSONObject("list_info")
+            if (playlist == null) {
+                playlist = Playlist(
+                    id = id,
+                    title = info?.text("name").orEmpty().ifBlank { "歌单" },
+                    creator = info?.text("list_create_username").orEmpty().ifBlank { "酷狗音乐" },
+                    coverUrl = info?.firstNonBlank("pic", "flexible_cover")?.ifBlank { null },
+                    playCount = info?.long("play_count") ?: 0,
+                    intro = info?.text("intro").orEmpty(),
+                    tags = info?.text("tags").orEmpty(),
+                )
+                declaredTotal = info?.int("count", "song_count") ?: 0
+                if (declaredTotal == 0) {
+                    declaredTotal = data.int("count", "song_count", "total", "total_count")
+                }
+            }
+            val arr = data.optJSONArray("songs") ?: JSONArray()
+            var added = 0
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val rawName = item.text("name").ifBlank { item.text("filename") }
+                val split = splitArtistTitle(rawName)
+                val hash = item.text("hash")
+                if (hash.isBlank()) continue
+                if (!seen.add(hash)) continue
+                songs += Song(
+                    id = item.text("mixsongid", "audio_id"),
+                    hash = hash,
+                    albumAudioId = item.long("mixsongid", "add_mixsongid", "audio_id"),
+                    albumId = item.long("album_id"),
+                    title = split.second.ifBlank { rawName },
+                    artist = split.first.ifBlank { item.text("singerinfo") },
+                    album = item.optJSONObject("albuminfo")?.text("name").orEmpty(),
+                    durationMs = item.long("timelen"),
+                    coverUrl = item.text("cover").ifBlank { item.text("union_cover") }.ifBlank { null },
+                    privilege = if (item.has("privilege")) item.optInt("privilege", 10) else 10,
+                    source = "playlist",
+                )
+                added++
+            }
+            if (added == 0 || arr.length() < pageSize) break
+            if (declaredTotal in 1..songs.size) break
         }
-        return PlaylistDetail(playlist, songs)
+        return PlaylistDetail(
+            (playlist ?: Playlist(
+                id = id,
+                title = "歌单",
+                creator = "酷狗音乐",
+                coverUrl = null,
+                playCount = 0,
+                intro = "",
+                tags = "",
+            )).let {
+                if (declaredTotal > 0) it.copy(songCount = declaredTotal) else it
+            },
+            songs,
+        )
     }
 
     suspend fun ranks(): List<Rank> {
@@ -468,7 +862,16 @@ class KuGouClient(context: Context) {
         return out
     }
 
-    suspend fun search(keyword: String, page: Int = 1, pageSize: Int = 30): List<Song> {
+    suspend fun search(keyword: String, page: Int = 1, pageSize: Int = 30): List<Song> =
+        searchPage(keyword, page, pageSize).songs
+
+    /**
+     * 搜索一页，连带把总命中数带回来。
+     *
+     * 原来只发 `page=1&pagesize=30` 就把结果当成全部，所以不管搜什么都只有 30
+     * 首——酷狗这边一页最多就 30，剩下的必须靠翻页。总条数在 `data.total`。
+     */
+    suspend fun searchPage(keyword: String, page: Int = 1, pageSize: Int = 30): SearchPage {
         val params = linkedMapOf(
             "keyword" to keyword,
             "page" to page.toString(),
@@ -481,7 +884,8 @@ class KuGouClient(context: Context) {
             "clientver" to "201",
         )
         val json = get("/v2/search/song", params, router = "complexsearch.kugou.com")
-        val arr = json.optJSONObject("data")?.optJSONArray("lists") ?: return emptyList()
+        val data = json.optJSONObject("data")
+        val arr = data?.optJSONArray("lists") ?: return SearchPage(emptyList(), 0)
         val out = ArrayList<Song>()
         for (i in 0 until arr.length()) {
             val item = arr.optJSONObject(i) ?: continue
@@ -503,7 +907,8 @@ class KuGouClient(context: Context) {
                 source = "search",
             )
         }
-        return out
+        val total = data.int("total", "total_count", "count")
+        return SearchPage(out, if (total > 0) total else out.size)
     }
 
     suspend fun hotSearch(): List<String> {
@@ -1183,7 +1588,17 @@ class KuGouClient(context: Context) {
         val regex = Regex("\\[(\\d{1,2}):(\\d{2})(?:[.:](\\d{1,3}))?]")
         val map = LinkedHashMap<Long, String>()
         val titleLine = "${song.artist} - ${song.title}"
-        val metaPrefix = Regex("^(作词|作曲|编曲|制作人|吉他|贝斯|鼓|混音|母带|和声|录音|监制|出品|发行|OP|SP)\\s*[:：]")
+        val titleLineAlt = "${song.title} - ${song.artist}"
+        // Karaoke LRC files carry a credit block ("词：林夕" / "曲：陈小霞") that is
+        // timestamped like a lyric line; rendered as-is it becomes the line the
+        // player highlights in the middle of the song.
+        val metaPrefix = Regex(
+            "^(作词|作曲|编曲|制作|制作人|监制|出品|发行|录音|混音|母带|和声|吉他|贝斯|鼓|键盘|弦乐|" +
+                "词曲|词|曲|演唱|原唱|歌手|策划|统筹|宣传|美术|设计|视觉|封面|翻译|校对|OP|SP|ISRC|" +
+                "Music|Lyrics|Lyricist|Composer|Arranger|Producer|Mixed|Mastered|Words)\\s*[:：]",
+            RegexOption.IGNORE_CASE,
+        )
+        val norm = { s: String -> s.replace(" ", "").replace("　", "") }
         text.lineSequence().forEach { raw ->
             val line = raw.trim().removePrefix("\uFEFF")
             if (line.isEmpty()) return@forEach
@@ -1191,7 +1606,10 @@ class KuGouClient(context: Context) {
             if (matches.isEmpty()) return@forEach
             val content = line.substring(matches.last().range.last + 1).trim()
             if (content.isEmpty()) return@forEach
-            if (content == titleLine || metaPrefix.containsMatchIn(content)) return@forEach
+            if (content == titleLine || content == titleLineAlt) return@forEach
+            if (norm(content) == norm(titleLine) || norm(content) == norm(titleLineAlt)) return@forEach
+            if (norm(content) == norm(song.title)) return@forEach
+            if (metaPrefix.containsMatchIn(content)) return@forEach
             matches.forEach { m ->
                 val min = m.groupValues[1].toLongOrNull() ?: 0
                 val sec = m.groupValues[2].toLongOrNull() ?: 0
@@ -1266,6 +1684,13 @@ class KuGouClient(context: Context) {
     }
 
     companion object {
+        // Hard stop for the playlist walkers: 60 pages of 120 is 7200 songs,
+        // well past anything a person keeps in one list, and it guarantees the
+        // loop cannot spin forever if the service keeps answering "full page".
+        private const val MAX_SONG_PAGES = 60
+
+        // 私人 FM 一次给 5 首，凑 30 首要 6 轮；留点余量防止某一轮全是重复。
+        private const val MAX_GUESS_ROUNDS = 8
         // Concept/Young build. EchoMusic deliberately runs the API service in
         // lite mode, which is what unlocks the account's concept VIP entitlements.
         private const val APP_ID = "3116"

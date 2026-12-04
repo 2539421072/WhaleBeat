@@ -26,6 +26,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+enum class RepeatMode { OFF, ALL, ONE }
+
 data class PlayerUiState(
     val current: Song? = null,
     val queue: List<Song> = emptyList(),
@@ -40,6 +42,8 @@ data class PlayerUiState(
     val playbackInfo: PlaybackInfo? = null,
     val lyrics: List<LyricLine> = emptyList(),
     val showPlayer: Boolean = false,
+    val shuffle: Boolean = false,
+    val repeatMode: RepeatMode = RepeatMode.OFF,
 ) {
     val hasNext: Boolean get() = index >= 0 && index < queue.lastIndex
     val hasPrevious: Boolean get() = index > 0
@@ -78,7 +82,11 @@ class PlayerManager(
                     )
                 }
                 if (playbackState == Player.STATE_ENDED) {
-                    this@PlayerManager.next()
+                    if (_state.value.repeatMode == RepeatMode.ONE) {
+                        replay()
+                    } else {
+                        this@PlayerManager.next(auto = true)
+                    }
                 }
             }
 
@@ -220,13 +228,47 @@ class PlayerManager(
         }
     }
 
-    fun next() {
+    /** Replays the current track in place; used by single-track repeat. */
+    private fun replay() {
+        player.seekTo(0)
+        player.play()
+    }
+
+    fun next(auto: Boolean = false) {
         val s = _state.value
         if (s.queue.isEmpty()) return
-        val nextIndex = if (s.index < s.queue.lastIndex) s.index + 1 else 0
+        // Auto-advance at the end of the queue stops there unless the user asked
+        // for repeat-all (or shuffle, which has no "end").
+        if (auto && !s.shuffle && s.repeatMode == RepeatMode.OFF && s.index >= s.queue.lastIndex) {
+            player.pause()
+            return
+        }
+        val nextIndex = when {
+            s.shuffle && s.queue.size > 1 ->
+                generateSequence { kotlin.random.Random.nextInt(s.queue.size) }
+                    .first { it != s.index }
+            s.index < s.queue.lastIndex -> s.index + 1
+            else -> 0
+        }
         val song = s.queue[nextIndex]
         _state.update { it.copy(index = nextIndex) }
         play(song, s.queue, nextIndex)
+    }
+
+    fun toggleShuffle() {
+        _state.update { it.copy(shuffle = !it.shuffle) }
+    }
+
+    fun cycleRepeat() {
+        _state.update {
+            it.copy(
+                repeatMode = when (it.repeatMode) {
+                    RepeatMode.OFF -> RepeatMode.ALL
+                    RepeatMode.ALL -> RepeatMode.ONE
+                    RepeatMode.ONE -> RepeatMode.OFF
+                },
+            )
+        }
     }
 
     fun previous() {

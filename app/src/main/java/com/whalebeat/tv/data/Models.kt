@@ -55,10 +55,22 @@ data class Rank(
 }
 
 data class HomeFeed(
-    val discover: List<Song> = emptyList(),
-    val playlists: List<Playlist> = emptyList(),
-    val ranks: List<Rank> = emptyList(),
-    val newSongs: List<Song> = emptyList(),
+    val daily: List<Song> = emptyList(),
+)
+
+/** One page of search hits plus the upstream total, so the UI can page on. */
+data class SearchPage(
+    val songs: List<Song>,
+    val total: Int,
+)
+
+/**
+ * 猜你喜欢的一条回包：几首候选歌 + 服务端给的一句话理由
+ * （"根据你的听歌口味推荐"这种）。
+ */
+data class GuessFeed(
+    val songs: List<Song> = emptyList(),
+    val note: String = "",
 )
 
 data class PlaylistDetail(

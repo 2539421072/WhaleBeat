@@ -125,19 +125,25 @@ fun RanksScreen(
                 shape = RoundedCornerShape(20.dp),
             ) { focused ->
                 Box(Modifier.fillMaxSize()) {
+                    // The cover is the point of a chart tile, so it gets no dim
+                    // pass and only a bottom-anchored scrim: the top 40% is the
+                    // artwork at full brightness, and the gradient exists purely
+                    // to carry the white title at the bottom.
                     CoverArt(
                         url = rank.coverLarge,
                         title = rank.name,
                         modifier = Modifier.fillMaxSize(),
                         shape = RoundedCornerShape(20.dp),
-                        dim = true,
+                        dim = false,
                     )
                     Box(
                         Modifier
                             .fillMaxSize()
                             .background(
                                 Brush.verticalGradient(
-                                    listOf(Color(0x22040A18), Color(0xCC040A18), Color(0xF0040A18)),
+                                    0f to Color.Transparent,
+                                    0.45f to Color(0x0D040A18),
+                                    1f to Color(0xC7040A18),
                                 ),
                             ),
                     )

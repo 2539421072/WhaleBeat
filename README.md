@@ -1,48 +1,124 @@
-# 鲸歌 · 电视音乐播放器
+# 鲸歌 · WhaleBeat
 
-一个用 Jetpack Compose 写的 Android TV 音乐播放器，支持酷狗扫码登录、概念版 VIP
-播放、账号歌单同步、黑/白两套主题，以及 `dsh-pet` 桌宠动画。
+<p align="center"><img src="docs/logo.png" width="200" alt="鲸歌"></p>
 
-> 非官方、个人学习项目。音乐数据与音频版权归酷狗音乐所有。
+<p align="center">
+一个用 Jetpack Compose 写的 Android TV 音乐播放器 —— 酷狗扫码登录、概念版 VIP 播放、<br>
+每日推荐 / 猜你喜欢、黑胶唱片播放页、逐行歌词、局域网语音 API，还有一只会跳舞的小鲸鱼。<br>
+开放局域网 API 可接入语音助手（如 Home Assistant、ESPHome Assist）做播放控制。
+</p>
 
-## v1.3.3 界面调整
+<p align="center">
+<img src="https://img.shields.io/badge/license-GPL--3.0-blue" alt="License">
+<img src="https://img.shields.io/badge/minSdk-21-green" alt="minSdk">
+<img src="https://img.shields.io/badge/Kotlin-Compose-7f52ff" alt="Kotlin">
+</p>
 
-- **黑白两套主题**：默认浅色；深色为纯黑/深灰，强调色不再使用品牌蓝。
-- **移除旧角色主题文案和徽章**：包括首页副标题、播放器标题、底部署名、
-  角色徽章、旧鲸鱼 Logo。应用只保留普通音乐播放器视觉。
-- **桌宠替换**：推荐页去掉原来的大卡片，改为与「正在播放」同款的右上角小桌宠；
-  正在播放、歌单、榜单、搜索页顶栏也都有。共 30 个动作，包含「吃白饭」
-  「舞狮头」「吃Token」；待机时显示静止站立形象，每隔 7–13 秒随机播放
-  一段动作，动作本身 10 fps。
-- **标签顺序**：`推荐 · 正在播放 · 歌单 · 榜单 · 搜索 · 我的`。
-- **播放器**：去掉码率浮标和唱片中心白色音符；右侧队列与返回箭头顶部对齐，
-  每首歌带封面。
-- **歌词**：5 行滚动显示；当前句蓝色高亮，已唱/未唱在浅色主题为黑色、
-  深色主题为白色。
-- **原生 MV**：新增 `MvPlayerActivity`，支持直接视频 URL 的原生解码；
-  API 新增 `/api/v1/mv/play`，视频播放结束自动关闭返回。
-- **API 联动界面**：语音助手调用 `/api/v1/play` 播放音乐时，电视端自动切到
-  「正在播放」页。
-- **收藏保持本地**：按你的要求，不改为同步酷狗“我喜欢”，收藏仍保存在本机。
+> 非官方、个人学习项目。音乐数据与音频版权归酷狗音乐所有，请勿用于商业用途。
+
+## 截图
+
+| 每日推荐 | 我的 |
+| --- | --- |
+| ![](docs/screenshots/home.jpg) | ![](docs/screenshots/library.jpg) |
+| 每天零点重算的 30 首，大封面卡 + 一键播放 | 猜你喜欢卡片、账号状态、我的歌单、最近播放 |
+
+| 播放页 | 播放队列 |
+| --- | --- |
+| ![](docs/screenshots/player.jpg) | ![](docs/screenshots/queue.jpg) |
+| 黑胶封面、逐行滚动歌词、爱心写回酷狗「我喜欢」 | 右侧玻璃抽屉，双主题自动适配 |
+
+| 歌单 | 歌单详情 |
+| --- | --- |
+| ![](docs/screenshots/playlists.jpg) | ![](docs/screenshots/playlist-detail.jpg) |
+| 酷狗每日精选，封面播放量角标 | 支持分页加载，几百首也不卡 |
+
+| 榜单 | 搜索 |
+| --- | --- |
+| ![](docs/screenshots/ranks.jpg) | ![](docs/screenshots/search.jpg) |
+| 实时榜单 + 封面遮罩读数 | 热搜词直达，结果可翻页 |
+
+| 设置 | |
+| --- | --- |
+| ![](docs/screenshots/settings.jpg) | 主题、字号、流畅模式、桌宠、歌词模糊、局域网 API，都在这一页 |
 
 ## 功能
 
-- 酷狗扫码登录、概念版 VIP 状态同步。
-- 搜索、歌单、榜单、歌单详情、账号歌单同步。
-- 在线播放：lite 播放链路优先，失败回退移动端音源。
-- 播放器：进度、±10s、上一首/下一首、收藏、5 行歌词、右侧队列。
-- 本机收藏 / 最近播放。
-- 黑/白主题，右上角切换，持久化。
-- 纯 Kotlin/Java，无 JNI `.so`，兼容 armeabi-v7a ARM32 电视盒子。
-- **局域网语音 API**：App 启动后自动监听 `8765` 端口，供同网段语音助手
-  搜索、播放、暂停、切歌、查询队列/歌词。完整协议见 [API.md](API.md)。
+- **酷狗扫码登录**，同步概念版 VIP 状态；会员曲库在线直放。
+- **每日推荐**：每天零点重算的固定 30 首，大封面卡 + 播放全部 / 随机 / 刷新。
+- **猜你喜欢**（酷狗私人 FM）：一次凑满 30 首进队列，卡片高度只有 120dp，
+  正在播放时圆形唱片匀速旋转。
+- **播放页**：黑胶封面、5 行滚动歌词（当前句高亮）、±10s、上下首、播放模式、
+  右侧队列抽屉（浅色主题白玻璃 / 深海主题黑玻璃）。
+- **爱心写回云端**：加/取消「我喜欢」直接落在酷狗账号上，红心即状态，不再弹提示。
+- **歌单、榜单、歌单详情、搜索**：全部支持分页加载，搜索每页 30 首。
+- **我的**：账号面板、30 张账号歌单、猜你喜欢卡、最近播放、清空。
+- **桌宠**：30 段动作，10×10 精灵表（100 帧 / 10 fps / 每段 10 秒完整播放），
+  待机 7–13 秒随机播一段，可在设置里关闭。
+- **局域网语音 API**：监听 `8765`（占用时依次试 8769），供同网段语音助手
+  搜索、播放、暂停、切歌、查队列/歌词；**可在设置里关闭**，关闭后不占端口与线程。
+- **外观**：浅色 / 深海双主题、三档全局字号、流畅模式、歌词页模糊 0–100。
+- 纯 Kotlin/Java，无 JNI `.so`，兼容 armeabi-v7a / ARM32 电视盒子。
 
-## 桌宠素材
+## v1.4.0 更新
 
-- 项目：[PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet)
-- 素材：从该项目 `assets/webm/` 中选取 30 段动作，按 10×10 帧、10 fps
-  转成透明 WebP sprite sheet；待机使用静止帧。保留原项目 MIT License。
-- 具体署名与许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+从 1.3.3 到 1.4.0 的主要变化。
+
+**界面**
+
+- 顶栏顺序改为 `日推 · 正在播放 · 我的 · 歌单 · 榜单 · 搜索`，右上角为桌宠、设置、账号。
+- 「我的」页瘦身：去掉「我的收藏」与三张统计卡，顶部换成紧凑版猜你喜欢卡。
+- 猜你喜欢卡高度减半（96dp 唱片 + 右侧竖排按钮，整卡约 120dp），播放中唱片旋转。
+- 队列抽屉双主题磨砂玻璃，复用背景模糊烤好的位图，不再每帧重算。
+- 榜单封面加暗色遮罩，播放量/更新时间读数更清楚。
+- 设置页重做：主题 / 字号 / 流畅模式 / 桌宠 / 歌词模糊 / 关于 / 局域网 API。
+
+**播放与账号**
+
+- 爱心从「本地收藏」改为写回酷狗账号的「我喜欢」，且**可以取消**：
+  进播放页时会拉一份歌单索引（hash → fileid），红心显示的是服务端真实状态。
+- 加/取消成功后不再弹文字提示，按钮颜色本身就是反馈。
+- 猜你喜欢由单次 5 首改为连续多轮累积 30 首（按 hash 去重，连续两轮无新歌即停）。
+- 歌单详情、搜索结果分页加载：歌单可翻到几百首，搜索每页 30 首并显示 `加载更多（N/总数）`。
+
+**性能**
+
+- 背景层重写（电视端 20–40fps 的主因）。原来每帧重建 3 个渐变 Brush、2 个 Path、
+  70 颗星、18 个气泡和一条 160 段波浪。中间试过两层错误方案，都实测被推翻，记在这里免得重走：
+  `drawWithCache` 只缓存对象、不省 GPU 填充（每帧仍光栅化 5 遍全屏渐变）；
+  人为限帧（30/60fps）不省单帧开销，只让画面更晚出现，读数反而更差。
+  最终把两层**烤成纹理**：静态背景（渐变 + 光晕 + 光柱 + 星尘）烘成半分辨率位图，
+  每帧一次 `drawImage`；水波做成可水平无缝平铺的条带，每帧两次平移贴图。
+  实测（2560×1600 平板）：静止 18ms → 14ms，列表滚动 17ms → 13ms，均与 1.3.3 同机对比。
+- 新增「流畅模式」，关掉气泡与波浪，低配盒子再省一档。
+- 桌宠按显示尺寸采样（`FilterQuality.Medium`），网卡遍历移出 composition 并缓存。
+
+**桌宠素材**
+
+- 从 [dsh-pet](https://github.com/PC2005-cloud/dsh-pet) 的 WebM 重新导出：
+  源 640×360、10.04 秒 / 24fps，按 10fps 抽满 100 帧，拼成 10×10、单元格 120×144 的透明表。
+- 早期版本只装了前 50 帧，每段动作播到 5 秒就被切回待机；现在 100 帧整段播完，
+  速度与源一致。重制脚本见 `tools/make_pet.py`。
+
+**局域网 API**
+
+- 补上 CORS 预检（`OPTIONS` 返回 204），网页端语音助手才真正连得上。
+- 端口被占用时在 8765–8769 之间依次尝试，不再死循环。
+- `/api/v1/play` 修正重复曲目的队列定位。
+- 新增设置项「局域网语音 API」开关：关闭即释放端口、退出监听线程，重启后保持关闭。
+
+## 安装
+
+从 [Releases](https://github.com/2539421072/WhaleBeat/releases) 下载 APK，或用 ADB：
+
+```bash
+adb install -r WhaleBeat-TV-1.4.0-armeabi-v7a.apk
+```
+
+- 包名 `com.whalebeat.tv`，可与开发包 `com.whalebeat.tv.dev` 共存
+- 版本 `1.4.0`（versionCode 20），minSdk 21 / targetSdk 34
+- 无 native `.so`，`primaryCpuAbi=null`，ARM32 / ARM64 盒子都能装
+- 首次启动到「搜索」页右上角扫码登录；未登录也能浏览榜单与搜索
 
 ## 构建
 
@@ -54,37 +130,44 @@ cd WhaleBeat
 ./gradlew assembleRelease
 ```
 
-构建前准备签名（可选；不配置时会用 debug 签名）：
+配置签名（可选，不配则用 debug 签名）：
 
 ```bash
 cp keystore.properties.example keystore.properties
-# 编辑 storeFile / storePassword / keyAlias / keyPassword
+# 填 storeFile / storePassword / keyAlias / keyPassword
 ```
 
-`keystore.properties`、`*.jks`、`local.properties` 都不入库。
+`keystore.properties`、`*.jks`、`local.properties` 不入库。
 
-Release 页面提供：
+## 局域网 API
 
+App 启动即监听 `8765`（可在设置里关闭）。地址与 Token 在「设置 → 局域网语音 API →
+地址与 Token」里全屏大字显示，另附一条可直接复制的 curl 示例。
+
+```bash
+curl "http://<电视IP>:8765/api/v1/status?token=<TOKEN>"
+curl -X POST "http://<电视IP>:8765/api/v1/play?token=<TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{"song":{"id":"32042828","hash":"8909E1809908CD8E3BF6CF95D98B93F0",
+       "albumAudioId":149740480,"albumId":960399,"title":"稻香","artist":"周杰伦",
+       "album":"魔杰座","durationMs":223000,"coverUrl":"","privilege":10,"source":"search"}}'
 ```
-WhaleBeat-TV-1.3.3-armeabi-v7a.apk
-WhaleBeat-source-v1.3.3.zip
-```
 
-- 包名：`com.whalebeat.tv`
-- 版本：`1.3.3` (versionCode 9)
-- minSdk 21 / targetSdk 34
-- ABI：`primaryCpuAbi=null`，无 native `.so`，兼容 armeabi-v7a / ARM32 电视盒子
-- SHA-256：`b4b94c8bc37fb99dd841a7ff83142e529f9835c1ee26a22ba5d4bdd900a7de71`
+完整协议（搜索、播放、暂停、切歌、队列、歌词、MV、音量）见 [API.md](API.md)。
 
 ## 已知边界
 
-1. VIP 播放依赖酷狗账号本身的有效概念版 VIP；风控/验证码无法绕过。
-2. 收藏按当前版本保持本机存储，不写入云端“我喜欢”。
-3. 歌单同步为只读：可浏览/播放，暂不支持在电视端增删歌单。
-4. 未实现后台 MediaSessionService。
-5. 桌宠动画为本地 sprite 帧，不再包含聊天、拖动、互动等额外桌宠功能。
+1. VIP 播放依赖账号本身的概念版 VIP；风控 / 验证码无法绕过。
+2. 歌单同步为只读：可浏览、可播放，电视端暂不支持增删歌单。
+3. 未实现后台 `MediaSessionService`，按 Home 键离开后播放会随 Activity 停止。
+4. 桌宠只是本地精灵帧动画，不含聊天、拖动、互动。
+5. 局域网 API 走明文 HTTP，Token 明文存放在 SharedPreferences，只应在可信局域网内开启。
+6. 焦点驱动滚动：没有可聚焦控件的区块可能滚不到。1.4.0 修了「我的」页，其余页面仍在逐页验收。
+7. 电视端低配盒子的长时间性能测试尚未完成，1.4.0 的帧耗时数据来自 2560×1600 平板。
 
+## 许可
 
+本项目以 **GNU General Public License v3.0** 发布，全文见 [LICENSE](LICENSE)。
 
-
-
+第三方素材与参考实现的署名、许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+桌宠动画来自 [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet)（MIT）。

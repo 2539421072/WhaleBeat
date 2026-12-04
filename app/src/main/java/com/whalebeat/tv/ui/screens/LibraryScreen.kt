@@ -1,5 +1,9 @@
 package com.whalebeat.tv.ui.screens
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -17,30 +21,35 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ExitToApp
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
-import com.whalebeat.tv.api.ApiServer
 import com.whalebeat.tv.data.AccountState
 import com.whalebeat.tv.data.Playlist
 import com.whalebeat.tv.data.Song
@@ -52,7 +61,7 @@ import com.whalebeat.tv.ui.components.PulsingDots
 import com.whalebeat.tv.ui.components.SongRow
 import com.whalebeat.tv.ui.components.TvButton
 import com.whalebeat.tv.ui.components.TvCard
-import com.whalebeat.tv.ui.components.PetView
+import com.whalebeat.tv.ui.theme.AppTheme
 import com.whalebeat.tv.ui.theme.Aqua
 import com.whalebeat.tv.ui.theme.Dim
 import com.whalebeat.tv.ui.theme.Foam
@@ -62,12 +71,16 @@ import com.whalebeat.tv.ui.theme.IceBlue
 import com.whalebeat.tv.ui.theme.Line
 import com.whalebeat.tv.ui.theme.Mist
 import com.whalebeat.tv.ui.theme.WhaleBlue
+import kotlinx.coroutines.launch
 
+/**
+ * 「我的」页。这一页只留三件事：猜你喜欢、账号、我的歌单，加上正在播放和最近播放。
+ * 收藏入口已经去掉（收藏的歌在「我喜欢的音乐」歌单里）。
+ */
 @Composable
 fun LibraryScreen(
     vm: AppViewModel,
     account: AccountState,
-    favorites: List<Song>,
     playerState: PlayerUiState,
     onPlay: (Song, List<Song>, Int) -> Unit,
     onOpenPlayer: () -> Unit,
@@ -78,54 +91,25 @@ fun LibraryScreen(
 ) {
     val history by vm.library.history.collectAsState()
     val current = playerState.current
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
 
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 44.dp, end = 44.dp, top = 2.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        item("hero") {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(26.dp))
-                    .background(
-                        Brush.horizontalGradient(
-                            listOf(
-                                if (com.whalebeat.tv.ui.theme.AppTheme.isDark) Color(0x1FFFFFFF) else Color(0x0F000000),
-                                Color.Transparent,
-                            ),
-                        ),
-                    )
-                    .padding(horizontal = 22.dp, vertical = 18.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                PetView(Modifier.size(width = 104.dp, height = 124.dp))
-                Spacer(Modifier.width(16.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        "我的音乐",
-                        color = Foam,
-                        fontSize = 32.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = (-0.5).sp,
-                    )
-                    Text(
-                        "收藏和最近听过的歌，都在这里。",
-                        color = Mist,
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
-                Column(horizontalAlignment = Alignment.End) {
-                    Text("COLLECTION", color = Dim, fontSize = 8.sp, letterSpacing = 2.sp)
-                    Text(
-                        "${favorites.size} + ${history.size}",
-                        color = IceBlue,
-                        fontSize = 24.sp,
-                        fontWeight = FontWeight.Light,
-                    )
-                }
-            }
+        item("guess") {
+            GuessCard(
+                songs = vm.guess,
+                note = vm.guessNote,
+                loading = vm.guessLoading,
+                onPlay = onPlay,
+                onRefresh = { vm.loadGuess(force = true) },
+                spinning = playerState.isPlaying &&
+                    vm.guess.firstOrNull()?.hash == current?.hash,
+            )
         }
 
         item("account") {
@@ -201,14 +185,6 @@ fun LibraryScreen(
             }
         }
 
-        item("stats") {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                StatCard("我的收藏", "${favorites.size}", "首", Icons.Filled.Star, Modifier.weight(1f))
-                StatCard("最近播放", "${history.size}", "首", Icons.Filled.Refresh, Modifier.weight(1f))
-                StatCard("播放内核", "EXO", "PLAYER", Icons.Filled.PlayArrow, Modifier.weight(1f))
-            }
-        }
-
         if (current != null) {
             item("now") {
                 Row(
@@ -241,38 +217,6 @@ fun LibraryScreen(
                     }
                     TvButton("打开播放器", onOpenPlayer, icon = Icons.Filled.PlayArrow, compact = true)
                 }
-            }
-        }
-
-        item("favTitle") {
-            Row(
-                Modifier.fillMaxWidth().padding(top = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("我的收藏", color = Foam, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.width(8.dp))
-                Text("${favorites.size} 首", color = Dim, fontSize = 10.sp)
-                Spacer(Modifier.weight(1f))
-                Text("在播放器里按 ♥ 收藏当前歌曲", color = Dim, fontSize = 10.sp)
-            }
-        }
-
-        if (favorites.isEmpty()) {
-            item("favEmpty") {
-                EmptyState(
-                    "收藏舱还是空的",
-                    "播放一首喜欢的歌，在播放器里按「收藏」，它就会出现在这里。",
-                )
-            }
-        } else {
-            itemsIndexed(favorites, key = { _, song -> "fav" + song.hash + song.id }) { index, song ->
-                SongRow(
-                    index = index,
-                    song = song,
-                    isCurrent = current?.hash == song.hash,
-                    onClick = { onPlay(song, favorites, index) },
-                    showAlbum = false,
-                )
             }
         }
 
@@ -314,43 +258,219 @@ fun LibraryScreen(
             }
         }
 
-        item("about") {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(top = 6.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(Glass)
-                    .border(1.dp, Line, RoundedCornerShape(18.dp))
-                    .padding(16.dp),
+        item("footer") {
+            Row(
+                Modifier.fillMaxWidth().padding(top = 2.dp),
+                horizontalArrangement = Arrangement.Center,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("关于鲸歌", color = Foam, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.width(8.dp))
-                    Text("v1.3.3 · 双主题 · armeabi-v7a", color = Dim, fontSize = 10.sp)
-                }
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "基于 MakcRe/KuGouMusicApi 的接口与签名协议构建。数据与音频版权归酷狗音乐所有，仅供个人学习与本地使用。",
-                    color = Dim,
-                    fontSize = 10.sp,
-                    lineHeight = 15.sp,
-                )
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    "局域网语音 API 已开启",
-                    color = Foam,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    "地址：${ApiServer.baseUrl()}\nToken：${ApiServer.token}",
-                    color = Dim,
-                    fontSize = 10.sp,
-                    lineHeight = 15.sp,
+                TvButton(
+                    text = "回到顶部",
+                    onClick = { scope.launch { listState.animateScrollToItem(0) } },
+                    compact = true,
                 )
             }
         }
+    }
+}
+
+/**
+ * 顶部卡片：猜你喜欢。数据来自酷狗私人 FM（`/v2/personal_recommend`，就是手机
+ * 端那个"猜你喜欢"），一次回 5 首，卡片只主推第一首。
+ *
+ * 高度压到原来的一半：左边 96dp 圆形黑胶，右边歌名/歌手/推荐理由，按钮竖排在
+ * 最右侧——卡片整体 120dp 左右，不再占掉近三分之一屏。唱片在"这一首正在播"
+ * 的时候会转，切歌或暂停就停在当前角度。
+ */
+@Composable
+private fun GuessCard(
+    songs: List<Song>,
+    note: String,
+    loading: Boolean,
+    onPlay: (Song, List<Song>, Int) -> Unit,
+    onRefresh: () -> Unit,
+    spinning: Boolean,
+) {
+    val song = songs.firstOrNull()
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(22.dp))
+            .background(
+                Brush.horizontalGradient(
+                    listOf(
+                        if (AppTheme.isDark) Color(0x1FFFFFFF) else Color(0x0F000000),
+                        Color.Transparent,
+                    ),
+                ),
+            )
+            .padding(horizontal = 18.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        VinylDisc(
+            url = song?.coverLarge ?: song?.coverSmall,
+            title = song?.title.orEmpty(),
+            size = 96.dp,
+            spinning = spinning,
+        )
+        Spacer(Modifier.width(18.dp))
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "猜你喜欢",
+                    color = Foam,
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.3).sp,
+                )
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(if (AppTheme.isDark) Color(0x1FFFFFFF) else Color(0x0F000000))
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                ) {
+                    Text(
+                        "PERSONAL FM",
+                        color = Dim,
+                        fontSize = 7.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.8.sp,
+                    )
+                }
+            }
+            Spacer(Modifier.height(5.dp))
+            when {
+                loading && song == null -> PulsingDots()
+
+                song == null -> Text(
+                    "暂时没猜到，点「换一批」再试一次。",
+                    color = Dim,
+                    fontSize = 11.sp,
+                )
+
+                else -> {
+                    Text(
+                        song.title,
+                        color = Foam,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(1.dp))
+                    Text(
+                        song.artist,
+                        color = Mist,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        // 末尾报一下这一批有多少首——点「播放」是整批进队列，
+                        // 和日推一样 30 首，不再只有 5 首就到底。
+                        "${note.ifBlank { "根据你的听歌口味推荐" }} · ${songs.size} 首",
+                        color = Dim,
+                        fontSize = 9.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+        if (song != null) {
+            Spacer(Modifier.width(16.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TvButton(
+                    text = "播放",
+                    onClick = { onPlay(song, songs, 0) },
+                    icon = Icons.Filled.PlayArrow,
+                    primary = true,
+                    compact = true,
+                )
+                Spacer(Modifier.width(8.dp))
+                TvButton(
+                    text = "换一批",
+                    onClick = onRefresh,
+                    icon = Icons.Filled.Refresh,
+                    compact = true,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 圆形黑胶：封面裁成圆，叠两圈唱纹和一个轴心孔。
+ * `spinning` 时匀速转，第一次转满一圈就把角度归零，避免长时间播放后
+ * float 越滚越大。
+ */
+@Composable
+private fun VinylDisc(
+    url: String?,
+    title: String,
+    size: androidx.compose.ui.unit.Dp,
+    spinning: Boolean,
+) {
+    val angle = remember { Animatable(0f) }
+    LaunchedEffect(spinning) {
+        if (!spinning) return@LaunchedEffect
+        while (true) {
+            angle.animateTo(
+                targetValue = angle.value + 360f,
+                animationSpec = tween(durationMillis = 12000, easing = LinearEasing),
+            )
+            angle.snapTo(angle.value % 360f)
+        }
+    }
+    Box(
+        Modifier
+            .size(size)
+            .graphicsLayer { rotationZ = angle.value }
+            .clip(CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .clip(CircleShape)
+                .background(Color(0xFF0A0A0C)),
+        )
+        CoverArt(
+            url = url,
+            title = title,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(size * 0.085f)
+                .clip(CircleShape),
+            shape = CircleShape,
+            showWatermark = false,
+        )
+        Canvas(Modifier.fillMaxSize()) {
+            val r = this.size.minDimension / 2f
+            drawCircle(
+                color = Color(0x1FFFFFFF),
+                radius = r * 0.975f,
+                style = Stroke(width = r * 0.014f),
+            )
+            drawCircle(
+                color = Color(0x14FFFFFF),
+                radius = r * 0.60f,
+                style = Stroke(width = r * 0.010f),
+            )
+            drawCircle(
+                color = Color(0x0DFFFFFF),
+                radius = r * 0.55f,
+                style = Stroke(width = r * 0.008f),
+            )
+        }
+        Box(
+            Modifier
+                .size(size * 0.085f)
+                .clip(CircleShape)
+                .background(Color(0xFF0A0A0C))
+                .border(1.dp, Color(0x33FFFFFF), CircleShape),
+        )
     }
 }
 
@@ -360,7 +480,7 @@ private fun MyPlaylistCard(playlist: Playlist, onClick: () -> Unit) {
         onClick = onClick,
         modifier = Modifier.width(152.dp).height(188.dp),
         shape = RoundedCornerShape(18.dp),
-    ) { focused ->
+    ) {
         Column(Modifier.fillMaxSize()) {
             Box(Modifier.fillMaxWidth().height(118.dp)) {
                 CoverArt(
@@ -425,13 +545,13 @@ private fun AccountPanel(
             AsyncImage(
                 model = account.avatarUrl,
                 contentDescription = null,
-                modifier = Modifier.size(52.dp).clip(androidx.compose.foundation.shape.CircleShape),
+                modifier = Modifier.size(52.dp).clip(CircleShape),
             )
         } else {
             Box(
                 Modifier
                     .size(52.dp)
-                    .clip(androidx.compose.foundation.shape.CircleShape)
+                    .clip(CircleShape)
                     .background(
                         if (account.loggedIn) {
                             Brush.linearGradient(listOf(WhaleBlue, WhaleBlue))
@@ -445,7 +565,7 @@ private fun AccountPanel(
                     Icons.Filled.Person,
                     contentDescription = null,
                     tint = if (account.loggedIn) {
-                        if (com.whalebeat.tv.ui.theme.AppTheme.isDark) Color.Black else Color.White
+                        if (AppTheme.isDark) Color.Black else Color.White
                     } else {
                         IceBlue
                     },
@@ -509,46 +629,3 @@ private fun AccountPanel(
         }
     }
 }
-
-@Composable
-private fun StatCard(
-    label: String,
-    value: String,
-    unit: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    modifier: Modifier = Modifier,
-) {
-    Row(
-        modifier = modifier
-            .height(74.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(Glass)
-            .border(1.dp, Line, RoundedCornerShape(16.dp))
-            .padding(horizontal = 15.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            Modifier
-                .size(34.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(if (com.whalebeat.tv.ui.theme.AppTheme.isDark) Color(0x26FFFFFF) else Color(0x14000000)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(icon, contentDescription = null, tint = IceBlue, modifier = Modifier.size(17.dp))
-        }
-        Spacer(Modifier.width(10.dp))
-        Column {
-            Text(label, color = Dim, fontSize = 10.sp)
-            Row(verticalAlignment = Alignment.Bottom) {
-                Text(value, color = Foam, fontSize = 20.sp, fontWeight = FontWeight.Light)
-                Spacer(Modifier.width(3.dp))
-                Text(unit, color = Mist, fontSize = 9.sp, modifier = Modifier.padding(bottom = 4.dp))
-            }
-        }
-    }
-}
-
-
-
-
-

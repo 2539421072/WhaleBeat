@@ -49,6 +49,19 @@ object ApiServer {
     private val worker = Executors.newCachedThreadPool()
     private val main = Handler(Looper.getMainLooper())
 
+    /**
+     * Bumped on every stop. An accept loop carries the generation it was
+     * started with and exits the moment it no longer matches — without this,
+     * stopping and immediately restarting could leave the old loop sleeping in
+     * its 1.5s back-off, waking up, and fighting the new one for the port.
+     */
+    @Volatile private var generation = 0
+
+    /** The live listening socket, so [stop] can unblock `accept()` right away. */
+    @Volatile private var binder: ServerSocket? = null
+
+    fun isRunning(): Boolean = started.get()
+
     fun start(context: Context) {
         this.context = context.applicationContext
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -57,8 +70,22 @@ object ApiServer {
             token = randomToken()
             prefs.edit().putString(TOKEN_KEY, token).apply()
         }
-        if (!started.compareAndSet(false, true)) return
-        worker.execute { acceptLoop() }
+        if (started.compareAndSet(false, true)) {
+            val gen = ++generation
+            worker.execute { acceptLoop(gen) }
+        }
+    }
+
+    /**
+     * 关掉监听。端口立即释放，accept 线程退出，cached pool 里的空闲线程自己
+     * 回收；播放和界面完全不受影响，只是不再应答外部请求。
+     */
+    fun stop() {
+        if (!started.compareAndSet(true, false)) return
+        generation++
+        runCatching { binder?.close() }
+        binder = null
+        Log.i(TAG, "stopped")
     }
 
     fun attach(api: KuGouClient, player: PlayerManager) {
@@ -70,21 +97,56 @@ object ApiServer {
 
     fun statusLine(): String = "API ${baseUrl()} · Token ${token.take(8)}…"
 
-    private fun acceptLoop() {
-        while (started.get()) {
+    /** Resolved once: walking NetworkInterface is a blocking call. */
+    @Volatile private var cachedIp: String? = null
+
+    private fun acceptLoop(gen: Int) {
+        fun alive() = started.get() && gen == generation
+        while (alive()) {
             try {
-                ServerSocket(port).use { server ->
+                val server = openServer()
+                binder = server
+                server.use {
                     Log.i(TAG, "listening on $port")
-                    while (started.get()) {
+                    while (alive()) {
                         val socket = server.accept()
                         worker.execute { handle(socket) }
                     }
                 }
             } catch (e: Exception) {
+                // stop() closes the socket, which lands here; that is an expected
+                // exit, not an error worth backing off for.
+                if (!alive()) return
                 Log.e(TAG, "server error: ${e.message}")
                 Thread.sleep(1500)
             }
         }
+        binder = null
+    }
+
+    /**
+     * 8765 is a popular default, so several TV apps can fight over it. Walk a
+     * few ports before giving up instead of retrying the same one forever.
+     */
+    private fun openServer(): ServerSocket {
+        var last: Exception? = null
+        for (candidate in DEFAULT_PORT..DEFAULT_PORT + 4) {
+            try {
+                // reuseAddress matters here: without it a restart can find 8765
+                // still in TIME_WAIT from the process that just died, silently
+                // move to 8766, and invalidate every URL the user already saved.
+                val socket = ServerSocket().apply {
+                    reuseAddress = true
+                    bind(java.net.InetSocketAddress(candidate))
+                }
+                port = candidate
+                return socket
+            } catch (e: Exception) {
+                last = e
+                Log.w(TAG, "port $candidate busy")
+            }
+        }
+        throw last ?: IllegalStateException("no free port")
     }
 
     private fun handle(socket: Socket) {
@@ -121,6 +183,15 @@ object ApiServer {
                 } else ""
 
                 val supplied = headers["x-whale-token"] ?: query["token"] ?: ""
+
+                // Browsers send a preflight before any request that carries the
+                // X-Whale-Token header. Answering it here keeps web-based voice
+                // assistants working -- without this the CORS header below is
+                // decoration, because the preflight never reaches a real route.
+                if (method == "OPTIONS") {
+                    writePreflight(s)
+                    return
+                }
                 if (path != "/api/v1/ping" && supplied != token) {
                     writeJson(s, 401, error("invalid token"))
                     return
@@ -208,8 +279,11 @@ object ApiServer {
         val index = json.optInt("index", 0).coerceAtLeast(0)
         val songs = runBlocking { runCatching { client.search(q, pageSize = 30) }.getOrDefault(emptyList()) }
         val song = songs.getOrNull(index) ?: songs.firstOrNull() ?: return error("no result")
+        // indexOf() compares the whole data class, so a duplicated track in the
+        // queue would resolve to the wrong slot. Use the real position.
+        val queueIndex = if (songs.getOrNull(index) == song) index else songs.indexOfFirst { it.hash == song.hash }
         runOnMain {
-            p.play(song, songs, songs.indexOf(song))
+            p.play(song, songs, queueIndex.coerceAtLeast(0))
             ApiNavigation.requestNowPlaying()
         }
         return JSONObject().put("ok", true).put("accepted", true)
@@ -300,6 +374,19 @@ object ApiServer {
     private fun error(message: String): JSONObject =
         JSONObject().put("ok", false).put("error", message)
 
+    private fun writePreflight(socket: Socket) {
+        val header = "HTTP/1.1 204 No Content\r\n" +
+            "Access-Control-Allow-Origin: *\r\n" +
+            "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n" +
+            "Access-Control-Allow-Headers: Content-Type, X-Whale-Token\r\n" +
+            "Access-Control-Max-Age: 86400\r\n" +
+            "Content-Length: 0\r\n" +
+            "Connection: close\r\n\r\n"
+        val out = BufferedOutputStream(socket.getOutputStream())
+        out.write(header.toByteArray(Charsets.UTF_8))
+        out.flush()
+    }
+
     private fun writeJson(socket: Socket, code: Int, json: JSONObject) {
         val bytes = json.toString().toByteArray(Charsets.UTF_8)
         val reason = if (code == 200) "OK" else "Bad Request"
@@ -341,11 +428,14 @@ object ApiServer {
     }
 
     private fun localIp(): String {
-        return runCatching {
+        cachedIp?.let { return it }
+        val resolved = runCatching {
             NetworkInterface.getNetworkInterfaces().toList()
                 .flatMap { it.inetAddresses.toList() }
                 .firstOrNull { !it.isLoopbackAddress && it is Inet4Address }?.hostAddress
-        }.getOrNull() ?: "127.0.0.1"
+        }.getOrNull()
+        if (!resolved.isNullOrBlank()) cachedIp = resolved
+        return resolved ?: "127.0.0.1"
     }
 
     private fun randomToken(): String {

@@ -193,18 +193,25 @@ fun SearchScreen(
                 "换一个关键词试试，或点上面的热搜词",
             )
         } else if (vm.searchResults.isNotEmpty()) {
+            val hitTotal = if (vm.searchTotal > 0) vm.searchTotal else vm.searchResults.size
+            val hitLoaded = vm.searchResults.size
+            val moreLeft = hitLoaded < hitTotal
             Row(
                 Modifier.fillMaxWidth().padding(bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    "找到 ${vm.searchResults.size} 首",
+                    "找到 $hitTotal 首",
                     color = Foam,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
                 )
                 Spacer(Modifier.width(9.dp))
-                Text("按 OK 播放", color = Dim, fontSize = 10.sp)
+                Text(
+                    if (moreLeft) "已加载 $hitLoaded 首" else "按 OK 播放",
+                    color = Dim,
+                    fontSize = 10.sp,
+                )
                 Spacer(Modifier.weight(1f))
                 Text(
                     "登录概念版 VIP 可在线播放会员歌曲",
@@ -241,6 +248,31 @@ fun SearchScreen(
                             Modifier
                         },
                     )
+                }
+                item("searchMore") {
+                    val total = vm.searchTotal
+                    val loaded = vm.searchResults.size
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        when {
+                            vm.searchMoreLoading -> PulsingDots()
+
+                            total > 0 && loaded >= total -> Text(
+                                "已经到底了 · 共 $loaded 首",
+                                color = Dim,
+                                fontSize = 11.sp,
+                            )
+
+                            else -> TvButton(
+                                text = if (total > 0) "加载更多（$loaded / $total）" else "加载更多",
+                                onClick = { vm.searchMore() },
+                                compact = true,
+                            )
+                        }
+                    }
                 }
             }
         } else {

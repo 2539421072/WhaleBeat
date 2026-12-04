@@ -1,9 +1,11 @@
 # 鲸歌局域网 API
 
-鲸歌启动时会自动在 **8765** 端口开启 HTTP API，供同一局域网内的语音助手/自动化工具调用。
+鲸歌启动时会在 **8765** 端口开启 HTTP API，供同一局域网内的语音助手/自动化工具调用。
+监听状态由「设置 → 局域网语音 API」控制：关掉即释放端口并退出监听线程，
+重启后保持关闭状态；打开后立即恢复监听，地址与 Token 不变。
 
-- 默认地址：`http://<电视IP>:8765`
-- 电视 IP、Token 可以在 App 的「我的」页底部查看。
+- 默认地址：`http://<电视IP>:8765`（8765 被占用时依次尝试 8769）
+- 电视 IP、Token 可以在「设置 → 局域网语音 API → 地址与 Token」里看到。
 - Token 保存在本机 `whale_api` SharedPreferences，首次启动自动生成。
 - 除 `/api/v1/ping` 外，所有请求都要带：
   - `X-Whale-Token: <token>` 请求头，或
@@ -281,7 +283,8 @@ OpenAI function schema 示例：
 ## 实现说明
 
 - 服务端：`app/src/main/java/com/whalebeat/tv/api/ApiServer.kt`
-- App 启动时在 `MainActivity.onCreate` 自动启动并 attach `KuGouClient` / `PlayerManager`。
+- App 启动时在 `MainActivity.onCreate` 里 attach `KuGouClient` / `PlayerManager`，
+  并按设置项 `api_enabled`（默认开）决定是否 `ApiServer.start()`。
 - 服务端是纯 Java `ServerSocket`，无额外依赖；JSON 使用 Android 自带 `org.json`。
 - 播放/暂停/切歌等操作会 post 到主线程执行，HTTP 线程只负责解析和返回。
 - 搜索走现有 `KuGouClient.search`，继承登录态、VIP 和音源逻辑。

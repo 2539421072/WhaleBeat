@@ -22,8 +22,8 @@ android {
         applicationId = "com.whalebeat.tv"
         minSdk = 21
         targetSdk = 34
-        versionCode = 9
-        versionName = "1.3.3"
+        versionCode = 20
+        versionName = "1.4.0"
 
         // The client is written in pure Kotlin/Java. Restricting packaged native
         // libraries to armeabi-v7a keeps the deliverable compatible with 32-bit
@@ -64,6 +64,15 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+        }
+        // Acceptance build: same minified/release pipeline (so the frame rate
+        // the reviewer sees is the real one) but a separate applicationId, so it
+        // can sit side by side with the installed 1.3.3 for an A/B comparison.
+        create("dev") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".dev"
+            versionNameSuffix = "-dev11"
+            matchingFallbacks += listOf("release")
         }
     }
 

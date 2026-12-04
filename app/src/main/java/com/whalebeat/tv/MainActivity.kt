@@ -29,10 +29,20 @@ class MainActivity : ComponentActivity() {
 
         val api = KuGouClient(applicationContext)
         playerManager = PlayerManager(applicationContext, api)
-        ApiServer.start(applicationContext)
+        val settings = getSharedPreferences("whale_settings", 0)
+        com.whalebeat.tv.ui.theme.AppTheme.isDark = settings.getBoolean("dark_theme", false)
+        com.whalebeat.tv.ui.theme.AppTheme.fontScale = settings.getFloat("font_scale", 1.15f)
+        com.whalebeat.tv.ui.theme.AppTheme.reducedMotion = settings.getBoolean("reduced_motion", false)
+        com.whalebeat.tv.ui.theme.AppTheme.lyricBlur = settings.getInt("lyric_blur", 96)
+        com.whalebeat.tv.ui.theme.AppTheme.petEnabled = settings.getBoolean("pet_enabled", true)
+        com.whalebeat.tv.ui.theme.AppTheme.apiEnabled = settings.getBoolean("api_enabled", true)
+
+        // Bind first, listen only if the switch is on: the socket is what costs
+        // resources, not the wiring.
         ApiServer.attach(api, playerManager)
-        com.whalebeat.tv.ui.theme.AppTheme.isDark =
-            getSharedPreferences("whale_settings", 0).getBoolean("dark_theme", false)
+        if (com.whalebeat.tv.ui.theme.AppTheme.apiEnabled) {
+            ApiServer.start(applicationContext)
+        }
 
         setContent {
             WhaleBeatTheme {

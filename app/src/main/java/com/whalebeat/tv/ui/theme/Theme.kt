@@ -7,13 +7,18 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -23,6 +28,34 @@ import androidx.compose.ui.unit.sp
  */
 object AppTheme {
     var isDark by mutableStateOf(false)
+
+    /**
+     * Global text scale. Applied through LocalDensity.fontScale so the ~120
+     * hard-coded sp sizes across the screens all follow it without edits.
+     */
+    var fontScale by mutableFloatStateOf(1.15f)
+
+    /** 流畅模式: keeps the still backdrop but stops the animated layer. */
+    var reducedMotion by mutableStateOf(false)
+
+    /** 顶栏那只小桌宠（设置按钮左边）的开关。 */
+    var petEnabled by mutableStateOf(true)
+
+    /**
+     * 局域网语音 API 的开关。关掉就停止监听 8765（不占端口、不起线程），
+     * 播放和界面完全不受影响；需要外部控制时再打开即可。
+     */
+    var apiEnabled by mutableStateOf(true)
+
+    /**
+     * Strength of the blurred album backdrop on the player page, 0..100.
+     * 0 draws the cover almost sharp, 100 is a heavy wash. It is a real render
+     * switch, not a cosmetic one: the value picks both the downsample size and
+     * the box-blur radius used when the backdrop bitmap is baked.
+     */
+    var lyricBlur by mutableIntStateOf(96)
+
+    val fontScaleOptions = listOf(1.0f to "标准", 1.15f to "大", 1.3f to "特大")
 }
 
 // ---------------------------------------------------------------------------
@@ -193,10 +226,15 @@ private val AppShapes = Shapes(
 
 @Composable
 fun WhaleBeatTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = if (AppTheme.isDark) DarkColors else LightColors,
-        typography = AppTypography,
-        shapes = AppShapes,
-        content = content,
-    )
+    val base = LocalDensity.current
+    CompositionLocalProvider(
+        LocalDensity provides Density(density = base.density, fontScale = AppTheme.fontScale),
+    ) {
+        MaterialTheme(
+            colorScheme = if (AppTheme.isDark) DarkColors else LightColors,
+            typography = AppTypography,
+            shapes = AppShapes,
+            content = content,
+        )
+    }
 }

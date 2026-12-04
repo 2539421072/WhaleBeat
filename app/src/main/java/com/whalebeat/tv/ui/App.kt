@@ -9,6 +9,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -39,6 +40,7 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Star
@@ -63,12 +65,14 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
+import com.whalebeat.tv.R
 import com.whalebeat.tv.api.ApiNavigation
 import com.whalebeat.tv.player.PlayerManager
 import com.whalebeat.tv.ui.components.CoverArt
@@ -86,6 +90,7 @@ import com.whalebeat.tv.ui.screens.LibraryScreen
 import com.whalebeat.tv.ui.screens.PlaylistsScreen
 import com.whalebeat.tv.ui.screens.RanksScreen
 import com.whalebeat.tv.ui.screens.SearchScreen
+import com.whalebeat.tv.ui.screens.SettingsScreen
 import com.whalebeat.tv.data.AccountState
 import com.whalebeat.tv.ui.theme.Abyss
 import com.whalebeat.tv.ui.theme.AppTheme
@@ -121,10 +126,10 @@ fun WhaleBeatApp(playerManager: PlayerManager) {
         }
     }
     val playerState by playerManager.state.collectAsState()
-    val favorites by vm.library.favorites.collectAsState()
     var errorVisible by remember { mutableStateOf(true) }
     val homeFocus = remember { androidx.compose.ui.focus.FocusRequester() }
     val searchTabFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    val settingsFocus = remember { androidx.compose.ui.focus.FocusRequester() }
     BackHandler(enabled = vm.showLogin || vm.screen != Screen.Home) {
         if (vm.showLogin) vm.closeLogin() else vm.back()
     }
@@ -139,27 +144,34 @@ fun WhaleBeatApp(playerManager: PlayerManager) {
     }
 
     Box(Modifier.fillMaxSize().background(Abyss)) {
-        OceanBackground(Modifier.fillMaxSize()) {
+        // The animated ocean backdrop repaints every frame. The player page is
+        // fully covered by its own album-art backdrop, so keeping the waves
+        // alive underneath it only burns frames.
+        if (vm.screen != Screen.NowPlaying) {
+            OceanBackground(Modifier.fillMaxSize()) {}
+        }
+        Box(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize()) {
-                TopBar(
-                    selected = vm.selectedRoot(),
-                    nowPlaying = playerState.current != null,
-                    showPet = vm.screen != Screen.Library,
-                    searchTabFocus = searchTabFocus,
-                    account = vm.account,
-                    onSelect = { vm.openRoot(it) },
-                    onLogin = { vm.openLogin() },
-                    onAccount = {
-                        if (vm.account.loggedIn) vm.openRoot(Screen.Library) else vm.openLogin()
-                    },
-                    onToggleTheme = {
-                        AppTheme.isDark = !AppTheme.isDark
-                        context.getSharedPreferences("whale_settings", 0)
-                            .edit()
-                            .putBoolean("dark_theme", AppTheme.isDark)
-                            .apply()
-                    },
-                )
+                // The player page is a full-bleed ambient screen; keeping the tab
+                // bar on top would frame it and kill the effect.
+                if (vm.screen != Screen.NowPlaying) {
+                    TopBar(
+                        selected = vm.selectedRoot(),
+                        nowPlaying = playerState.current != null,
+                        // 每页都有这只桌宠，位置固定在设置按钮左边；"我的"页原来
+                        // 把它塞进顶部大卡片里，卡片改版后就只剩这里这一只了。
+                        // 设置里可以关掉（AppTheme.petEnabled）。
+                        showPet = AppTheme.petEnabled,
+                        searchTabFocus = searchTabFocus,
+                        account = vm.account,
+                        onSelect = { vm.openRoot(it) },
+                        onLogin = { vm.openLogin() },
+                        onAccount = {
+                            if (vm.account.loggedIn) vm.openRoot(Screen.Library) else vm.openLogin()
+                        },
+                        onOpenSettings = { vm.openRoot(Screen.Settings) },
+                    )
+                }
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     Crossfade(
                         targetState = vm.screen,
@@ -175,8 +187,6 @@ fun WhaleBeatApp(playerManager: PlayerManager) {
                                     playerManager.play(song, queue, index)
                                     vm.library.recordPlayed(song)
                                 },
-                                onOpenPlaylist = vm::openPlaylist,
-                                onOpenRank = vm::openRank,
                             )
 
                             Screen.Playlists -> PlaylistsScreen(
@@ -198,10 +208,10 @@ fun WhaleBeatApp(playerManager: PlayerManager) {
                                     ) {
                                         EmptyState(
                                             "还没有正在播放",
-                                            "去「推荐」或「搜索」挑一首，播放器会在这里展开。",
+                                            "去「日推」或「搜索」挑一首，播放器会在这里展开。",
                                         )
                                         TvButton(
-                                            "去推荐",
+                                            "去日推",
                                             { vm.openRoot(Screen.Home) },
                                             primary = true,
                                             icon = Icons.Filled.PlayArrow,
@@ -211,8 +221,9 @@ fun WhaleBeatApp(playerManager: PlayerManager) {
                                     PlayerScreen(
                                         playerManager = playerManager,
                                         onClose = { vm.openRoot(Screen.Home) },
-                                        onToggleFavorite = { vm.library.toggleFavorite(it) },
-                                        isFavorite = { vm.library.isFavorite(it) },
+                                        onToggleFavorite = { vm.toggleFavorites(it) },
+                                        isFavorite = { vm.favHashes.contains(it.hash) },
+                                        favNote = vm.favMessage,
                                         onSearchAlternative = { song ->
                                             playerManager.clearError()
                                             vm.openRoot(Screen.Search)
@@ -237,7 +248,6 @@ fun WhaleBeatApp(playerManager: PlayerManager) {
                             Screen.Library -> LibraryScreen(
                                 vm = vm,
                                 account = vm.account,
-                                favorites = favorites,
                                 playerState = playerState,
                                 onPlay = { song, queue, index ->
                                     playerManager.play(song, queue, index)
@@ -248,6 +258,11 @@ fun WhaleBeatApp(playerManager: PlayerManager) {
                                 onLogin = { vm.openLogin() },
                                 onLogout = vm::logout,
                                 onRefreshVip = vm::refreshVip,
+                            )
+
+                            Screen.Settings -> SettingsScreen(
+                                onBack = { vm.openRoot(Screen.Home) },
+                                restoreFocus = settingsFocus,
                             )
 
                             is Screen.PlaylistDetail -> DetailScreen(
@@ -311,7 +326,7 @@ private fun TopBar(
     onSelect: (Screen) -> Unit,
     onLogin: () -> Unit,
     onAccount: () -> Unit,
-    onToggleTheme: () -> Unit,
+    onOpenSettings: () -> Unit,
 ) {
     val now by produceState(initialValue = Date()) {
         while (true) {
@@ -332,15 +347,22 @@ private fun TopBar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            // Brand tile: the shipped artwork itself, cropped into the same
+            // 13dp-radius square the vector mark used to sit in. The illustration
+            // already carries its own pale backdrop, so it needs no fill colour —
+            // only the hairline that keeps it from bleeding into the dark bar.
             Box(
                 Modifier
                     .size(40.dp)
                     .clip(RoundedCornerShape(13.dp))
-                    .background(if (AppTheme.isDark) Color(0x1FFFFFFF) else Color(0x0F000000))
                     .border(1.dp, Line, RoundedCornerShape(13.dp)),
-                contentAlignment = Alignment.Center,
             ) {
-                WhaleMark(Modifier.size(width = 30.dp, height = 21.dp))
+                Image(
+                    painter = painterResource(R.drawable.app_logo),
+                    contentDescription = "鲸歌",
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop,
+                )
             }
             Spacer(Modifier.width(11.dp))
             Column {
@@ -363,7 +385,7 @@ private fun TopBar(
         }
         Spacer(Modifier.width(34.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            NavTab("推荐", Icons.Filled.Home, selected == Screen.Home) { onSelect(Screen.Home) }
+            NavTab("日推", Icons.Filled.Home, selected == Screen.Home) { onSelect(Screen.Home) }
             NavTab(
                 "正在播放",
                 Icons.Filled.PlayCircle,
@@ -372,6 +394,8 @@ private fun TopBar(
             ) {
                 onSelect(Screen.NowPlaying)
             }
+            // 我的紧挨着正在播放：这两页是"我这一侧"的入口，歌单/榜单/搜索是"去找歌"。
+            NavTab("我的", Icons.Filled.Person, selected == Screen.Library) { onSelect(Screen.Library) }
             NavTab("歌单", Icons.Filled.List, selected == Screen.Playlists) { onSelect(Screen.Playlists) }
             NavTab("榜单", Icons.Filled.Star, selected == Screen.Ranks) { onSelect(Screen.Ranks) }
             NavTab(
@@ -380,14 +404,13 @@ private fun TopBar(
                 selected == Screen.Search,
                 modifier = Modifier.focusRequester(searchTabFocus),
             ) { onSelect(Screen.Search) }
-            NavTab("我的", Icons.Filled.Person, selected == Screen.Library) { onSelect(Screen.Library) }
         }
         Spacer(Modifier.weight(1f))
         if (showPet) {
             PetView(Modifier.size(width = 46.dp, height = 54.dp))
             Spacer(Modifier.width(8.dp))
         }
-        ThemeToggle(dark = AppTheme.isDark, onClick = onToggleTheme)
+        SettingsButton(onClick = onOpenSettings)
         Spacer(Modifier.width(8.dp))
         AccountChip(
             account = account,
@@ -413,7 +436,7 @@ private fun TopBar(
 }
 
 @Composable
-private fun ThemeToggle(dark: Boolean, onClick: () -> Unit) {
+private fun SettingsButton(onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     Box(
@@ -434,8 +457,8 @@ private fun ThemeToggle(dark: Boolean, onClick: () -> Unit) {
         contentAlignment = Alignment.Center,
     ) {
         Icon(
-            imageVector = if (dark) Icons.Filled.LightMode else Icons.Filled.DarkMode,
-            contentDescription = if (dark) "切换到白色主题" else "切换到深海主题",
+            imageVector = Icons.Filled.Settings,
+            contentDescription = "设置",
             tint = if (focused) Aqua else Mist,
             modifier = Modifier.size(17.dp),
         )
