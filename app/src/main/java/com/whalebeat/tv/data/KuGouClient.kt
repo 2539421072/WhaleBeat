@@ -1262,6 +1262,79 @@ class KuGouClient(context: Context) {
         }.getOrDefault(emptyList())
     }
 
+    /**
+     * 歌手写真，给 KTV 页「没有 MV」那一档当画面。
+     *
+     * 三步：先在 mobilecdn 上按名字搜到 singerid；再取这个歌手的头像；最后拿
+     * 专辑封面凑一组轮播图。都是 mobilecdn 的老接口，走明文 HTTP——这个 CDN 的
+     * 证书名和域名对不上，OkHttp 走 HTTPS 会直接 TLS 失败（实测），而 App 的
+     * network_security_config 允许明文，所以这里固定 http。
+     *
+     * 任何一步挂了都返回已有部分；全空就交给页面用专辑封面兜底。
+     */
+    suspend fun artistImages(name: String, limit: Int = 8): List<String> {
+        if (name.isBlank()) return emptyList()
+        val host = "mobilecdn.kugou.com"
+        return runCatching {
+            val searchUrl = HttpUrl.Builder()
+                .scheme("http")
+                .host(host)
+                .addPathSegments("api/v3/search/singer")
+                .addQueryParameter("keyword", name)
+                .addQueryParameter("page", "1")
+                .addQueryParameter("pagesize", "1")
+                .addQueryParameter("showtype", "1")
+                .build()
+            val search = executeRaw(
+                Request.Builder().url(searchUrl).header("User-Agent", MOBILE_UA).get().build(),
+            )
+            // 实测 data 直接是数组；老版本包成 {info:[...]}，两种都认。
+            val data = search.optJSONObject("data")
+            val list = search.optJSONArray("data") ?: data?.optJSONArray("info")
+            val singer = list?.optJSONObject(0) ?: return@runCatching emptyList()
+            val singerId = singer.optLong("singerid", 0L)
+            if (singerId <= 0L) return@runCatching emptyList()
+
+            fun urlOf(path: String, pageSize: Int): String = HttpUrl.Builder()
+                .scheme("http")
+                .host(host)
+                .addPathSegments(path)
+                .addQueryParameter("singerid", singerId.toString())
+                .addQueryParameter("page", "1")
+                .addQueryParameter("pagesize", pageSize.toString())
+                .build()
+                .toString()
+
+            fun polish(raw: String): String = raw.replace("{size}", "480")
+
+            val images = linkedSetOf<String>()
+
+            runCatching {
+                val info = executeRaw(
+                    Request.Builder().url(urlOf("api/v3/singer/info", 1))
+                        .header("User-Agent", MOBILE_UA).get().build(),
+                )
+                info.optJSONObject("data")?.text("imgurl")
+                    ?.takeIf { it.startsWith("http") }
+                    ?.let { images.add(polish(it)) }
+            }
+
+            runCatching {
+                val albums = executeRaw(
+                    Request.Builder().url(urlOf("api/v3/singer/album", limit.coerceAtLeast(4)))
+                        .header("User-Agent", MOBILE_UA).get().build(),
+                )
+                val info = albums.optJSONObject("data")?.optJSONArray("info") ?: return@runCatching
+                for (i in 0 until info.length()) {
+                    val url = info.optJSONObject(i)?.text("imgurl").orEmpty()
+                    if (url.startsWith("http")) images.add(polish(url))
+                }
+            }
+
+            images.toList().take(limit + 1)
+        }.getOrDefault(emptyList())
+    }
+
     // ---------------------------------------------------------------------
     // Account / QR login / concept VIP
     // ---------------------------------------------------------------------

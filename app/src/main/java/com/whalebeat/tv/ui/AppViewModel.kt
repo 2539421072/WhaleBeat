@@ -27,6 +27,7 @@ sealed interface Screen {
     data object Search : Screen
     data object Library : Screen
     data object Mv : Screen
+    data object Ktv : Screen
     data object Settings : Screen
     data class PlaylistDetail(val playlist: Playlist) : Screen
     data class RankDetail(val rank: Rank) : Screen
@@ -57,6 +58,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var mvInstance: MvPlayerController? = null
     val mv: MvPlayerController
         get() = mvInstance ?: MvPlayerController(getApplication(), api).also { mvInstance = it }
+
+    /**
+     * KTV 页的总控也挂在这里：它要借 PlayerManager 出声，而 PlayerManager 是
+     * Activity 级的，所以只能由页面传进来。懒建——KTV 页没人进的时候不该多养
+     * 一个 ExoPlayer。
+     */
+    private var ktvInstance: com.whalebeat.tv.player.KaraokeController? = null
+    fun ktv(playerManager: com.whalebeat.tv.player.PlayerManager): com.whalebeat.tv.player.KaraokeController =
+        ktvInstance ?: com.whalebeat.tv.player.KaraokeController(
+            getApplication(),
+            api,
+            playerManager,
+        ).also { ktvInstance = it }
 
     var screen by mutableStateOf<Screen>(Screen.Home)
         private set
@@ -587,6 +601,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         mvInstance?.release()
+        ktvInstance?.release()
         super.onCleared()
     }
 

@@ -197,6 +197,18 @@ fun SettingsScreen(
                 }
 
                 SettingsRow(
+                    title = "KTV 字幕偏移",
+                    hint = "KTV 页控制条里用 − / + 微调，±2 秒内每档 0.5 秒；正数 = 字幕提前",
+                ) {
+                    Text(
+                        text = "%+.1f s".format(AppTheme.lyricOffsetMs / 1000f),
+                        color = if (AppTheme.isDark) Color.White else Color(0xFF101828),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+
+                SettingsRow(
                     title = "歌词页背景模糊",
                     hint = "0 最清晰、100 最模糊；左 / 右微调，OK 快速切换档位",
                 ) {

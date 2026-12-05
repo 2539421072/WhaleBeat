@@ -75,6 +75,45 @@ class MvRepository(
     }
 
     /**
+     * KTV 页专用：为一首歌同时找出「KTV 版」和「普通版」两档画面，找不到就都为空。
+     *
+     * 和 [match] 的区别有两处：优先级固定是 KTV 版在前（KTV 页就是要唱），
+     * 以及带 KTV 标记的候选不再被时长扣分排到后面。原有 [match] 完全不受影响，
+     * MV 页仍按设置里的版本偏好走。
+     */
+    suspend fun matchForKtv(title: String, artist: String, durationMs: Long = 0L): KtvVisuals {
+        if (title.isBlank()) return KtvVisuals()
+        val keyword = if (artist.isBlank()) title else "$title $artist"
+        val page = semaphore.withPermit {
+            runCatching { api.searchMv(keyword, 1, 10) }.getOrNull()
+        } ?: return KtvVisuals()
+        val hits = page.items.filter { isSame(title, artist, it) }
+        if (hits.isEmpty()) return KtvVisuals()
+
+        // 和 match() 同一套残片过滤：整页都是残片时退回原集合。
+        val whole = if (durationMs > 0) {
+            hits.filter { it.durationMs <= 0 || it.durationMs >= durationMs * 6 / 10 }
+        } else {
+            hits
+        }
+        val pool = whole.ifEmpty { hits }
+
+        fun pick(candidates: List<MvItem>): MvItem? = candidates.minWithOrNull(
+            compareBy<MvItem> { durationGap(it, durationMs) }.thenByDescending { it.heat },
+        )
+
+        val ktv = pick(pool.filter { isKtvTagged(it) })
+        // 普通版优先挑非现场；整页只有现场时才退而求其次。
+        val plain = pick(pool.filter { !isKtvTagged(it) && !isLiveTagged(it) })
+            ?: pick(pool.filter { !isKtvTagged(it) })
+        return KtvVisuals(ktv = ktv, plain = plain)
+    }
+
+    private fun isKtvTagged(mv: MvItem): Boolean = KTV_TAG.containsMatchIn(mv.title)
+
+    private fun isLiveTagged(mv: MvItem): Boolean = LIVE_TAG.containsMatchIn(mv.title)
+
+    /**
      * 版本类型的优先级，数字越小越优先。
      *
      * 原版优先：普通 MV 0、演唱会 1、其他 2、KTV 3。

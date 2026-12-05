@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Person
@@ -92,6 +93,7 @@ import com.whalebeat.tv.ui.components.formatDuration
 import com.whalebeat.tv.ui.screens.DetailScreen
 import com.whalebeat.tv.ui.screens.HomeScreen
 import com.whalebeat.tv.ui.screens.LibraryScreen
+import com.whalebeat.tv.ui.screens.KtvScreen
 import com.whalebeat.tv.ui.screens.MvScreen
 import com.whalebeat.tv.ui.screens.PlaylistsScreen
 import com.whalebeat.tv.ui.screens.RanksScreen
@@ -184,7 +186,7 @@ fun WhaleBeatApp(
         // fully covered by its own album-art backdrop, so keeping the waves
         // alive underneath it only burns frames.
         // 播放页和 MV 页都是全屏沉浸的，海面动画在底下没人看得见，白烧帧。
-        if (vm.screen != Screen.NowPlaying && vm.screen != Screen.Mv) {
+        if (vm.screen != Screen.NowPlaying && vm.screen != Screen.Mv && vm.screen != Screen.Ktv) {
             OceanBackground(Modifier.fillMaxSize()) {}
         }
         Box(Modifier.fillMaxSize()) {
@@ -301,6 +303,13 @@ fun WhaleBeatApp(
                                 vm = vm,
                                 onExit = { vm.openRoot(Screen.Home) },
                                 onActiveChange = onMvPlayer,
+                            )
+
+                            Screen.Ktv -> KtvScreen(
+                                vm = vm,
+                                playerManager = playerManager,
+                                controller = vm.ktv(playerManager),
+                                onExit = { vm.openRoot(Screen.Home) },
                             )
 
                             Screen.Settings -> SettingsScreen(
@@ -452,7 +461,9 @@ private fun TopBar(
             }
         }
         Spacer(Modifier.width(34.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        // 8 个 tab 之后每个 tab 的横向空间被压得很紧，行内间隔从 4dp 收到 2dp，
+        // 单个 tab 的内边距也在 NavTab 里收了一档，才不至于在 1080p 上换行。
+        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             NavTab("日推", Icons.Filled.Home, selected == Screen.Home) { onSelect(Screen.Home) }
             NavTab(
                 "正在播放",
@@ -467,6 +478,8 @@ private fun TopBar(
             // MV 夹在「我的」和「歌单」之间：左边是"我的东西"，右边是"去找东西"，
             // MV 更像前者——刷自己收藏/常听的歌的画面。
             NavTab("MV", Icons.Filled.Movie, selected == Screen.Mv) { onSelect(Screen.Mv) }
+            // KTV 单独一页，紧挨着 MV：同一批歌、同一套画面，唱法不同而已。
+            NavTab("KTV", Icons.Filled.Mic, selected == Screen.Ktv) { onSelect(Screen.Ktv) }
             NavTab("歌单", Icons.Filled.List, selected == Screen.Playlists) { onSelect(Screen.Playlists) }
             NavTab("榜单", Icons.Filled.Star, selected == Screen.Ranks) { onSelect(Screen.Ranks) }
             NavTab(
@@ -564,7 +577,9 @@ private fun AccountChip(
                 indication = null,
                 onClick = if (account.loggedIn) onAccount else onLogin,
             )
-            .padding(horizontal = 9.dp),
+            // 只留头像：8 个 tab 之后顶栏已经排满，昵称这一列在这里只是噪音，
+            // 名字和 VIP 在「我的」页里还有完整的一份。
+            .padding(horizontal = if (account.loggedIn) 6.dp else 9.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -572,14 +587,14 @@ private fun AccountChip(
             if (!account.avatarUrl.isNullOrBlank()) {
                 AsyncImage(
                     model = account.avatarUrl,
-                    contentDescription = null,
+                    contentDescription = account.nickname.ifBlank { "账号" },
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.size(25.dp).clip(CircleShape),
+                    modifier = Modifier.size(26.dp).clip(CircleShape),
                 )
             } else {
                 Box(
                     Modifier
-                        .size(25.dp)
+                        .size(26.dp)
                         .clip(CircleShape)
                         .background(Brush.linearGradient(listOf(WhaleBlue, WhaleBlue))),
                     contentAlignment = Alignment.Center,
@@ -591,23 +606,6 @@ private fun AccountChip(
                         fontWeight = FontWeight.Bold,
                     )
                 }
-            }
-            Column {
-                Text(
-                    account.nickname.ifBlank { "酷狗用户" },
-                    color = Foam,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    account.vipLabel.ifBlank { "已登录" },
-                    color = if (account.conceptVip) Gold else Dim,
-                    fontSize = 8.sp,
-                    fontWeight = if (account.conceptVip) FontWeight.Bold else FontWeight.Normal,
-                    maxLines = 1,
-                )
             }
         } else {
             Icon(
@@ -661,9 +659,9 @@ private fun NavTab(
                 shape,
             )
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 9.dp),
+            .padding(horizontal = 8.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         Icon(
             imageVector = icon,
@@ -673,7 +671,7 @@ private fun NavTab(
                 selected -> IceBlue
                 else -> Dim
             },
-            modifier = Modifier.size(16.dp),
+            modifier = Modifier.size(15.dp),
         )
         Text(
             text = label,

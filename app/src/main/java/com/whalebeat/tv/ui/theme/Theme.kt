@@ -11,6 +11,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
@@ -61,6 +62,14 @@ object AppTheme {
      * true = KTV 优先。只影响匹配，不影响搜索抽屉里手选的结果。
      */
     var mvKtvFirst by mutableStateOf(false)
+
+    /**
+     * KTV 页歌词的整体偏移，单位毫秒，范围 ±2000、步进 500。
+     *
+     * 正数 = 字幕提前出（时间轴整体往前挪）。各家 MV 和原曲的起唱点常差半秒到
+     * 一秒，跟着 MV 画面唱时用得上；这个值直接加在音频位置上，不写进歌词本身。
+     */
+    var lyricOffsetMs by mutableLongStateOf(0L)
 
     val fontScaleOptions = listOf(1.0f to "标准", 1.15f to "大", 1.3f to "特大")
 }
