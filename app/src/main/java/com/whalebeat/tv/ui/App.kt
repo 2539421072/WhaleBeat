@@ -1,5 +1,8 @@
 package com.whalebeat.tv.ui
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
@@ -136,8 +139,29 @@ fun WhaleBeatApp(
     val homeFocus = remember { androidx.compose.ui.focus.FocusRequester() }
     val searchTabFocus = remember { androidx.compose.ui.focus.FocusRequester() }
     val settingsFocus = remember { androidx.compose.ui.focus.FocusRequester() }
-    BackHandler(enabled = vm.showLogin || vm.screen != Screen.Home) {
-        if (vm.showLogin) vm.closeLogin() else vm.back()
+    // 主页按一次 BACK 直接退出太容易误触（电视上尤其），改成两下：
+    // 第一下在底部提示「再按一次返回键退出」，2 秒内没有第二下就自动撤销。
+    // 其它页面仍然是按一次就回上一层，MV 页和播放页有自己的 BACK 处理。
+    var exitArmed by remember { mutableStateOf(false) }
+    LaunchedEffect(exitArmed) {
+        if (exitArmed) {
+            delay(2_000)
+            exitArmed = false
+        }
+    }
+    BackHandler {
+        when {
+            vm.showLogin -> vm.closeLogin()
+            vm.screen != Screen.Home -> {
+                exitArmed = false
+                vm.back()
+            }
+            exitArmed -> {
+                exitArmed = false
+                context.findActivity()?.finish()
+            }
+            else -> exitArmed = true
+        }
     }
 
     // 进 MV 页先把手里的歌停下：两条音轨同时出声只会互相打架。
@@ -331,6 +355,31 @@ fun WhaleBeatApp(
                 onRefresh = vm::beginQrLogin,
                 onClose = vm::closeLogin,
             )
+        }
+
+        AnimatedVisibility(
+            visible = exitArmed,
+            enter = fadeIn(tween(120)),
+            exit = fadeOut(tween(220)),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 96.dp),
+        ) {
+            Row(
+                Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(Color(0xCC0A0C0E))
+                    .border(1.dp, Line, RoundedCornerShape(50))
+                    .padding(horizontal = 24.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "再按一次返回键退出",
+                    color = Foam,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
         }
     }
 }
@@ -854,4 +903,14 @@ private fun PlayerErrorToast(
             Icon(Icons.Filled.Close, contentDescription = "关闭", tint = Mist, modifier = Modifier.size(16.dp))
         }
     }
+}
+
+/** Compose 里拿到的 Context 常常是 ContextWrapper，往上剥到 Activity 才能 finish。 */
+private fun Context.findActivity(): Activity? {
+    var ctx: Context = this
+    while (ctx is ContextWrapper) {
+        if (ctx is Activity) return ctx
+        ctx = ctx.baseContext
+    }
+    return null
 }

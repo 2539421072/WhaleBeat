@@ -183,6 +183,20 @@ fun SettingsScreen(
                 }
 
                 SettingsRow(
+                    title = "MV 优先版本",
+                    hint = "同一首歌有多支 MV 时，歌单逐首匹配优先挑哪一类",
+                ) {
+                    Segmented(
+                        options = listOf("原版优先", "KTV 优先"),
+                        selected = if (AppTheme.mvKtvFirst) 1 else 0,
+                        onSelect = { i ->
+                            AppTheme.mvKtvFirst = i == 1
+                            prefs.edit().putBoolean("mv_ktv_first", AppTheme.mvKtvFirst).apply()
+                        },
+                    )
+                }
+
+                SettingsRow(
                     title = "歌词页背景模糊",
                     hint = "0 最清晰、100 最模糊；左 / 右微调，OK 快速切换档位",
                 ) {

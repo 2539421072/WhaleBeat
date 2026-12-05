@@ -98,6 +98,7 @@ import com.whalebeat.tv.data.MvCandidate
 import com.whalebeat.tv.data.MvItem
 import com.whalebeat.tv.data.MvMatchState
 import com.whalebeat.tv.data.MvRepository
+import com.whalebeat.tv.data.MvVersionPreference
 import com.whalebeat.tv.data.Playlist
 import com.whalebeat.tv.player.MvPlayerController
 import com.whalebeat.tv.player.MvUiState
@@ -105,6 +106,7 @@ import com.whalebeat.tv.ui.AppViewModel
 import com.whalebeat.tv.ui.components.Glyph
 import com.whalebeat.tv.ui.components.GlyphShape
 import com.whalebeat.tv.ui.components.formatDuration
+import com.whalebeat.tv.ui.theme.AppTheme
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -142,7 +144,12 @@ fun MvScreen(
 ) {
     val controller = vm.mv
     val state by controller.state.collectAsState()
-    val repo = remember { MvRepository(vm.api) }
+    // 版本偏好走回调：设置页切换后，下一次逐首匹配立刻按新偏好挑。
+    val repo = remember {
+        MvRepository(vm.api) {
+            if (AppTheme.mvKtvFirst) MvVersionPreference.KTV_FIRST else MvVersionPreference.ORIGINAL_FIRST
+        }
+    }
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -336,7 +343,7 @@ fun MvScreen(
                     if (index in candidates.indices) {
                         candidates[index] = candidates[index].copy(state = MvMatchState.SEARCHING)
                     }
-                    val mv = repo.match(song.title, song.artist)
+                    val mv = repo.match(song.title, song.artist, song.durationMs)
                     if (index in candidates.indices) {
                         candidates[index] = candidates[index].copy(
                             state = if (mv != null) MvMatchState.FOUND else MvMatchState.MISSING,

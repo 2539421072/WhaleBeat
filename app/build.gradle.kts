@@ -22,8 +22,8 @@ android {
         applicationId = "com.whalebeat.tv"
         minSdk = 21
         targetSdk = 34
-        versionCode = 21
-        versionName = "1.5.0"
+        versionCode = 22
+        versionName = "1.5.1"
 
         // The client is written in pure Kotlin/Java. Restricting packaged native
         // libraries to armeabi-v7a keeps the deliverable compatible with 32-bit

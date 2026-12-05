@@ -43,6 +43,7 @@ class MainActivity : ComponentActivity() {
         com.whalebeat.tv.ui.theme.AppTheme.lyricBlur = settings.getInt("lyric_blur", 96)
         com.whalebeat.tv.ui.theme.AppTheme.petEnabled = settings.getBoolean("pet_enabled", true)
         com.whalebeat.tv.ui.theme.AppTheme.apiEnabled = settings.getBoolean("api_enabled", true)
+        com.whalebeat.tv.ui.theme.AppTheme.mvKtvFirst = settings.getBoolean("mv_ktv_first", false)
 
         // Bind first, listen only if the switch is on: the socket is what costs
         // resources, not the wiring.

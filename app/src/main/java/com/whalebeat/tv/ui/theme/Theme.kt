@@ -55,6 +55,13 @@ object AppTheme {
      */
     var lyricBlur by mutableIntStateOf(96)
 
+    /**
+     * MV 版本偏好。同一首歌在酷狗里经常有好几支 MV（原版 / KTV 版 /
+     * 演唱会版），歌单逐首匹配时按这个偏好挑；false = 原版优先，
+     * true = KTV 优先。只影响匹配，不影响搜索抽屉里手选的结果。
+     */
+    var mvKtvFirst by mutableStateOf(false)
+
     val fontScaleOptions = listOf(1.0f to "标准", 1.15f to "大", 1.3f to "特大")
 }
 
