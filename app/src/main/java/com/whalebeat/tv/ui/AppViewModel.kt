@@ -14,6 +14,7 @@ import com.whalebeat.tv.data.LoginQr
 import com.whalebeat.tv.data.Playlist
 import com.whalebeat.tv.data.Rank
 import com.whalebeat.tv.data.Song
+import com.whalebeat.tv.player.MvPlayerController
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -25,6 +26,7 @@ sealed interface Screen {
     data object NowPlaying : Screen
     data object Search : Screen
     data object Library : Screen
+    data object Mv : Screen
     data object Settings : Screen
     data class PlaylistDetail(val playlist: Playlist) : Screen
     data class RankDetail(val rank: Rank) : Screen
@@ -42,8 +44,19 @@ data class DetailState(
 )
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
-    private val api = KuGouClient(application)
+    val api = KuGouClient(application)
     val library = LibraryStore(application)
+
+    /**
+     * MV 播放器挂在 ViewModel 上而不是 MV 页面上：退出 MV 页只暂停不销毁，
+     * 再进来还是刚才那一支，也和「切页不重载」的整体思路一致。
+     *
+     * 懒建：第二个 ExoPlayer 实例在没人看 MV 的时候完全是白占内存，
+     * 而 1.4.0 刚把常驻开销压下去，别在这里又加回去。
+     */
+    private var mvInstance: MvPlayerController? = null
+    val mv: MvPlayerController
+        get() = mvInstance ?: MvPlayerController(getApplication(), api).also { mvInstance = it }
 
     var screen by mutableStateOf<Screen>(Screen.Home)
         private set
@@ -570,6 +583,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         is Screen.PlaylistDetail -> Screen.Playlists
         is Screen.RankDetail -> Screen.Ranks
         else -> s
+    }
+
+    override fun onCleared() {
+        mvInstance?.release()
+        super.onCleared()
     }
 
     companion object {

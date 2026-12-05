@@ -22,8 +22,8 @@ android {
         applicationId = "com.whalebeat.tv"
         minSdk = 21
         targetSdk = 34
-        versionCode = 20
-        versionName = "1.4.0"
+        versionCode = 21
+        versionName = "1.5.0"
 
         // The client is written in pure Kotlin/Java. Restricting packaged native
         // libraries to armeabi-v7a keeps the deliverable compatible with 32-bit
@@ -71,7 +71,7 @@ android {
         create("dev") {
             initWith(getByName("release"))
             applicationIdSuffix = ".dev"
-            versionNameSuffix = "-dev11"
+            versionNameSuffix = "-dev1"
             matchingFallbacks += listOf("release")
         }
     }
@@ -119,7 +119,7 @@ dependencies {
     implementation("androidx.compose.ui:ui-tooling-preview:1.6.0")
     implementation("androidx.compose.foundation:foundation:1.6.0")
     implementation("androidx.compose.animation:animation:1.6.0")
-    implementation("androidx.compose.material3:material3:1.1.2")
+    implementation("androidx.compose.material3:material3:1.2.0")
     implementation("androidx.compose.material:material-icons-core:1.6.0")
     implementation("androidx.compose.material:material-icons-extended:1.6.0")
 

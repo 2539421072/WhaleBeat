@@ -217,6 +217,14 @@ class PlayerManager(
         }
     }
 
+    /**
+     * 进 MV 页时静默暂停音乐。不清队列、不改 UI 状态，退出 MV 页用户自己按播放，
+     * 也不打断正在缓冲的下一首。
+     */
+    fun pauseForMv() {
+        if (player.isPlaying) player.pause()
+    }
+
     fun togglePlayPause() {
         if (_state.value.current == null) return
         if (player.isPlaying) player.pause() else {

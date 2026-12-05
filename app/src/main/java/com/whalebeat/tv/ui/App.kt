@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
@@ -74,6 +75,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import com.whalebeat.tv.R
 import com.whalebeat.tv.api.ApiNavigation
+import com.whalebeat.tv.player.MvPlayerController
 import com.whalebeat.tv.player.PlayerManager
 import com.whalebeat.tv.ui.components.CoverArt
 import com.whalebeat.tv.ui.components.EmptyState
@@ -87,6 +89,7 @@ import com.whalebeat.tv.ui.components.formatDuration
 import com.whalebeat.tv.ui.screens.DetailScreen
 import com.whalebeat.tv.ui.screens.HomeScreen
 import com.whalebeat.tv.ui.screens.LibraryScreen
+import com.whalebeat.tv.ui.screens.MvScreen
 import com.whalebeat.tv.ui.screens.PlaylistsScreen
 import com.whalebeat.tv.ui.screens.RanksScreen
 import com.whalebeat.tv.ui.screens.SearchScreen
@@ -116,7 +119,10 @@ import java.util.Date
 import java.util.Locale
 
 @Composable
-fun WhaleBeatApp(playerManager: PlayerManager) {
+fun WhaleBeatApp(
+    playerManager: PlayerManager,
+    onMvPlayer: (MvPlayerController?) -> Unit = {},
+) {
     val vm: AppViewModel = viewModel()
     val context = LocalContext.current
 
@@ -134,6 +140,12 @@ fun WhaleBeatApp(playerManager: PlayerManager) {
         if (vm.showLogin) vm.closeLogin() else vm.back()
     }
 
+    // 进 MV 页先把手里的歌停下：两条音轨同时出声只会互相打架。
+    // 退出 MV 不自动续播，用户自己按播放。
+    LaunchedEffect(vm.screen) {
+        if (vm.screen == Screen.Mv) playerManager.pauseForMv()
+    }
+
     LaunchedEffect(playerState.error) {
         errorVisible = playerState.error != null
         if (playerState.error != null) {
@@ -147,14 +159,15 @@ fun WhaleBeatApp(playerManager: PlayerManager) {
         // The animated ocean backdrop repaints every frame. The player page is
         // fully covered by its own album-art backdrop, so keeping the waves
         // alive underneath it only burns frames.
-        if (vm.screen != Screen.NowPlaying) {
+        // 播放页和 MV 页都是全屏沉浸的，海面动画在底下没人看得见，白烧帧。
+        if (vm.screen != Screen.NowPlaying && vm.screen != Screen.Mv) {
             OceanBackground(Modifier.fillMaxSize()) {}
         }
         Box(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize()) {
                 // The player page is a full-bleed ambient screen; keeping the tab
                 // bar on top would frame it and kill the effect.
-                if (vm.screen != Screen.NowPlaying) {
+                if (vm.screen != Screen.NowPlaying && vm.screen != Screen.Mv) {
                     TopBar(
                         selected = vm.selectedRoot(),
                         nowPlaying = playerState.current != null,
@@ -258,6 +271,12 @@ fun WhaleBeatApp(playerManager: PlayerManager) {
                                 onLogin = { vm.openLogin() },
                                 onLogout = vm::logout,
                                 onRefreshVip = vm::refreshVip,
+                            )
+
+                            Screen.Mv -> MvScreen(
+                                vm = vm,
+                                onExit = { vm.openRoot(Screen.Home) },
+                                onActiveChange = onMvPlayer,
                             )
 
                             Screen.Settings -> SettingsScreen(
@@ -396,6 +415,9 @@ private fun TopBar(
             }
             // 我的紧挨着正在播放：这两页是"我这一侧"的入口，歌单/榜单/搜索是"去找歌"。
             NavTab("我的", Icons.Filled.Person, selected == Screen.Library) { onSelect(Screen.Library) }
+            // MV 夹在「我的」和「歌单」之间：左边是"我的东西"，右边是"去找东西"，
+            // MV 更像前者——刷自己收藏/常听的歌的画面。
+            NavTab("MV", Icons.Filled.Movie, selected == Screen.Mv) { onSelect(Screen.Mv) }
             NavTab("歌单", Icons.Filled.List, selected == Screen.Playlists) { onSelect(Screen.Playlists) }
             NavTab("榜单", Icons.Filled.Star, selected == Screen.Ranks) { onSelect(Screen.Ranks) }
             NavTab(

@@ -10,6 +10,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.whalebeat.tv.api.ApiServer
 import com.whalebeat.tv.data.KuGouClient
+import com.whalebeat.tv.player.MvPlayerController
 import com.whalebeat.tv.player.PlayerManager
 import com.whalebeat.tv.ui.WhaleBeatApp
 import com.whalebeat.tv.ui.theme.WhaleBeatTheme
@@ -17,6 +18,12 @@ import com.whalebeat.tv.ui.theme.WhaleBeatTheme
 class MainActivity : ComponentActivity() {
 
     private lateinit var playerManager: PlayerManager
+
+    /**
+     * MV 页在前台时指向它自己的播放器。遥控器/耳机的媒体键必须跟着走，
+     * 否则在 MV 页按暂停会去暂停「已经停了的歌」。
+     */
+    private var mvPlayer: MvPlayerController? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -46,13 +53,39 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             WhaleBeatTheme {
-                WhaleBeatApp(playerManager = playerManager)
+                WhaleBeatApp(
+                    playerManager = playerManager,
+                    onMvPlayer = { mvPlayer = it },
+                )
             }
         }
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN) {
+            val mv = mvPlayer
+            if (mv != null) {
+                when (event.keyCode) {
+                    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                    KeyEvent.KEYCODE_HEADSETHOOK,
+                    KeyEvent.KEYCODE_MEDIA_PLAY,
+                    KeyEvent.KEYCODE_MEDIA_PAUSE,
+                    -> {
+                        mv.togglePlayPause()
+                        return true
+                    }
+
+                    KeyEvent.KEYCODE_MEDIA_NEXT -> {
+                        mv.next()
+                        return true
+                    }
+
+                    KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
+                        mv.previous()
+                        return true
+                    }
+                }
+            }
             when (event.keyCode) {
                 KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
                 KeyEvent.KEYCODE_HEADSETHOOK,

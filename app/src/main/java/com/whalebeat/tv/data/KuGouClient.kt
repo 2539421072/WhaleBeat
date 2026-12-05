@@ -935,6 +935,109 @@ class KuGouClient(context: Context) {
         )
     }
 
+    // ---------------------------------------------------------------------
+    // MV
+    // ---------------------------------------------------------------------
+
+    /**
+     * MV 搜索。这是 msearch 的公开接口，不需要签名，回包外面裹了一层
+     * `<!--KG_TAG_RES_START-->` 注释，解析前先剥掉。
+     *
+     * 注意字段名是 `data.info`，不是歌曲搜索那套 `data.lists`。
+     */
+    suspend fun searchMv(keyword: String, page: Int = 1, pageSize: Int = 30): MvSearchPage =
+        withContext(Dispatchers.IO) {
+            if (keyword.isBlank()) return@withContext MvSearchPage()
+            val url = HttpUrl.Builder()
+                .scheme("https")
+                .host("msearch.kugou.com")
+                .addPathSegments("api/v3/search/mv")
+                .addQueryParameter("keyword", keyword)
+                .addQueryParameter("page", page.toString())
+                .addQueryParameter("pagesize", pageSize.toString())
+                .addQueryParameter("version", "9108")
+                .addQueryParameter("sver", "2")
+                .addQueryParameter("with_res_tag", "1")
+                .build()
+            val request = Request.Builder()
+                .url(url)
+                .header("User-Agent", ANDROID_UA)
+                .get()
+                .build()
+            val raw = client.newCall(request).execute().use { it.body?.string().orEmpty() }
+            val text = stripTagWrapper(raw)
+            if (text.isBlank()) throw KuGouApiException("MV 搜索返回了空响应")
+            val json = runCatching { JSONObject(text) }.getOrElse {
+                throw KuGouApiException("MV 搜索响应格式异常")
+            }
+            val data = json.optJSONObject("data")
+            val array = data?.optJSONArray("info") ?: data?.optJSONArray("lists")
+                ?: json.optJSONArray("info")
+            val out = ArrayList<MvItem>()
+            if (array != null) {
+                for (i in 0 until array.length()) {
+                    val item = array.optJSONObject(i) ?: continue
+                    val hash = item.text("hash")
+                    if (hash.isBlank()) continue
+                    out += MvItem(
+                        hash = hash,
+                        title = item.text("filename").ifBlank { item.text("songname") },
+                        artist = item.text("singername").ifBlank { "未知歌手" },
+                        durationMs = item.long("duration") * 1000L,
+                        coverUrl = item.text("imgurl").ifBlank { null },
+                        albumId = item.long("album_id"),
+                        publishDate = item.text("publishdate"),
+                        heat = item.long("historyheat"),
+                    )
+                }
+            }
+            val total = data?.int("total") ?: out.size
+            MvSearchPage(out, if (total > 0) total else out.size)
+        }
+
+    /**
+     * MV 直链。和歌曲 v5 是同一套 signKey：md5(hash + 概念版盐 + appid + mid + userid)，
+     * 只是 router 换成 trackermv、cmd 换成 123。
+     *
+     * 回包结构是 `data[hash].downurl`，备份在 `backupdownurl` 数组里，
+     * 不是歌曲那套 `url` / `backup_url`。
+     */
+    suspend fun resolveMv(mv: MvItem): MvStream {
+        val hash = mv.hash.lowercase()
+        val key = md5("$hash$SIGN_KEY_AUTH$APP_ID$mid${userId.coerceAtLeast(0)}")
+        val params = linkedMapOf(
+            "backupdomain" to "1",
+            "cmd" to "123",
+            "ext" to "mp4",
+            "ismp3" to "0",
+            "hash" to hash,
+            "pid" to "1",
+            "type" to "1",
+            "key" to key,
+        )
+        val json = get("/v2/interface/index", params, router = "trackermv.kugou.com")
+        val data = json.optJSONObject("data")
+        val node = data?.optJSONObject(hash) ?: data?.let { obj ->
+            obj.keys().asSequence().mapNotNull { obj.optJSONObject(it) }.firstOrNull()
+        }
+        val direct = node?.text("downurl").orEmpty()
+        val backup = node?.optJSONArray("backupdownurl")?.let { arr ->
+            if (arr.length() > 0) arr.optString(0) else null
+        }
+        val size = node?.text("filesize")?.toLongOrNull() ?: 0L
+        if (direct.isBlank()) {
+            throw PlaybackUnavailableException("这支 MV 暂时没有可用的播放地址")
+        }
+        return MvStream(url = direct, backupUrl = backup, sizeBytes = size)
+    }
+
+    /** 把 `<!--KG_TAG_RES_START-->` 之类的包裹剥掉，只留 JSON 主体。 */
+    private fun stripTagWrapper(raw: String): String {
+        val start = raw.indexOf('{')
+        val end = raw.lastIndexOf('}')
+        return if (start >= 0 && end > start) raw.substring(start, end + 1) else raw.trim()
+    }
+
     /**
      * Resolve a stream URL. The public mobile endpoint is deliberately used first:
      * unlike /v5/url it usually does not require an interactive device captcha for
