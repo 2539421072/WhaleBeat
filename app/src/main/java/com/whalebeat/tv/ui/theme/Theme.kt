@@ -48,6 +48,14 @@ object AppTheme {
     var backgroundPath by mutableStateOf<String?>(null)
 
     /**
+     * 背景图版本号：每次换图（选图 / 扫码上传 / 恢复默认）都自增。
+     *
+     * 自定义背景固定写同一个文件名，第二次换图时路径没变，Compose 不会重组、
+     * Coil 也会命中旧缓存，壁纸看起来"换不掉"。带上版本号强制重新解码。
+     */
+    var backgroundVersion by mutableIntStateOf(0)
+
+    /**
      * 局域网语音 API 的开关。关掉就停止监听 8765（不占端口、不起线程），
      * 播放和界面完全不受影响；需要外部控制时再打开即可。
      */
@@ -141,9 +149,9 @@ val Glass: Color get() = if (AppTheme.isDark) Color(0x14FFFFFF) else Color(0x0B1
 val GlassStrong: Color get() = if (AppTheme.isDark) Color(0x22FFFFFF) else Color(0x14101828)
 val Line: Color get() = if (AppTheme.isDark) DarkLine else LightLine
 
-// Surfaces and overlays which previously used hard-coded alpha-white values.
-val CardTop: Color get() = if (AppTheme.isDark) Color(0x1FFFFFFF) else Color(0xFFFFFFFF)
-val CardBottom: Color get() = if (AppTheme.isDark) Color(0x0AFFFFFF) else Color(0xFFF7F7F7)
+// 卡片底：两套皮肤统一成半透明，浅色皮肤以前是纯不透明白，和深海皮肤的玻璃感不一致。
+val CardTop: Color get() = if (AppTheme.isDark) Color(0x1FFFFFFF) else Color(0xD9FFFFFF)
+val CardBottom: Color get() = if (AppTheme.isDark) Color(0x0AFFFFFF) else Color(0xB8FFFFFF)
 val NavGlass: Color get() = if (AppTheme.isDark) Color(0x26FFFFFF) else Color(0x14101828)
 val HoverGlass: Color get() = if (AppTheme.isDark) Color(0x14FFFFFF) else Color(0x0A101828)
 val PlayerTop: Color get() = if (AppTheme.isDark) Color(0xE60A0A0A) else Color(0xF2F6F6F6)

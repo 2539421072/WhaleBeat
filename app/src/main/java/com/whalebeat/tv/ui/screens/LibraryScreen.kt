@@ -156,16 +156,7 @@ fun LibraryScreen(
     LazyVerticalGrid(
         columns = GridCells.Fixed(5),
         state = gridState,
-        modifier = Modifier
-            .fillMaxSize()
-            // 深色皮肤 + 自定义背景图时整页压一层暗：否则浅色字直接压在亮色壁纸上看不清。
-            .background(
-                if (AppTheme.isDark && AppTheme.backgroundPath != null) {
-                    Color(0x8C000000)
-                } else {
-                    Color.Transparent
-                },
-            ),
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 44.dp, end = 44.dp, top = 6.dp, bottom = 30.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),

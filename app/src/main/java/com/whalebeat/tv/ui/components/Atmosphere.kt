@@ -142,10 +142,19 @@ fun OceanBackground(
     }
 
     val customBg = AppTheme.backgroundPath
+    // 换图后文件名不变，路径也就不再触发重组；Coil 也会按旧路径命中内存缓存。
+    // 把版本号拼进 memoryCacheKey，保证每次换图都重新解码。
+    val bgVersion = AppTheme.backgroundVersion
+    val ctx = androidx.compose.ui.platform.LocalContext.current
     Box(modifier.background(Abyss)) {
-        if (customBg != null) {
+        when {
+        customBg != null -> {
             coil.compose.AsyncImage(
-                model = java.io.File(customBg),
+                model = coil.request.ImageRequest.Builder(ctx)
+                    .data(java.io.File(customBg))
+                    .memoryCacheKey("$customBg#$bgVersion")
+                    .diskCachePolicy(coil.request.CachePolicy.DISABLED)
+                    .build(),
                 contentDescription = null,
                 contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -164,7 +173,22 @@ fun OceanBackground(
                         ),
                     ),
             )
-        } else {
+        }
+
+        !dark -> {
+            // 浅色皮肤默认背景：一张烘焙好的水下光影图。
+            // 以前浅色默认是纯白渐变，胶囊的白色高亮在纯白底上几乎看不见。
+            androidx.compose.foundation.Image(
+                painter = androidx.compose.ui.res.painterResource(
+                    com.whalebeat.tv.R.drawable.bg_light_default,
+                ),
+                contentDescription = null,
+                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        else -> {
         Box(
             Modifier
                 .fillMaxSize()
@@ -224,6 +248,7 @@ fun OceanBackground(
                         }
                     },
             )
+        }
         }
         }
 

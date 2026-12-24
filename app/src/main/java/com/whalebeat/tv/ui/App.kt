@@ -162,6 +162,10 @@ fun WhaleBeatApp(
     // 胶囊「设置」按钮专用：settingsFocus 已经挂在设置页第一行那个 chip 上（restoreFocus / firstChipFocus），
     // 同一个 FocusRequester 挂两个节点时 requestFocus() 会落到后挂的那个，页内按左键就永远跳不回胶囊。
     val settingsNavFocus = remember { FocusRequester() }
+    // 搜索页输入框专用：胶囊「搜索」按钮按右键要直接进输入框。
+    // 靠 Compose 自己的几何搜索不靠谱——从靠下的胶囊按钮往右找，输入框在屏幕顶部，
+    // 找不到候选时焦点会跳到胶囊第一个按钮上。
+    val searchFieldFocus = remember { FocusRequester() }
     // 记录左侧胶囊里「歌词黑胶 / MV / KTV」按钮在屏幕上的中心点，用作全屏页圆点动画的起止圆心
     val navOrigins = remember { mutableStateMapOf<Screen, Offset>() }
 
@@ -330,6 +334,7 @@ fun WhaleBeatApp(
                             searchNavFocus = searchNavFocus,
                             settingsFocus = settingsFocus,
                             settingsNavFocus = settingsNavFocus,
+                            searchFieldFocus = searchFieldFocus,
                             onMvPlayer = onMvPlayer,
                             onNavOrigin = { target, offset -> navOrigins[target] = offset },
                         )
@@ -627,12 +632,13 @@ private fun ScreenShell(
     searchNavFocus: FocusRequester,
     settingsFocus: FocusRequester,
     settingsNavFocus: FocusRequester,
+    searchFieldFocus: FocusRequester,
     onMvPlayer: (MvPlayerController?) -> Unit,
     onNavOrigin: (Screen, Offset) -> Unit = { _, _ -> },
 ) {
     val isHome = screen == Screen.Home
     if (screen.isImmersive()) {
-        ScreenContent(screen, vm, playerManager, playerState, homeFocus, navHomeFocus, searchNavFocus, settingsFocus, settingsNavFocus, onMvPlayer)
+        ScreenContent(screen, vm, playerManager, playerState, homeFocus, navHomeFocus, searchNavFocus, settingsFocus, settingsNavFocus, searchFieldFocus, onMvPlayer)
     } else {
         Box(Modifier.fillMaxSize()) {
             OceanBackground(Modifier.fillMaxSize()) {}
@@ -648,7 +654,7 @@ private fun ScreenShell(
                     .fillMaxSize()
                     .padding(start = if (isHome) 0.dp else 78.dp),
             ) {
-                ScreenContent(screen, vm, playerManager, playerState, homeFocus, navHomeFocus, searchNavFocus, settingsFocus, settingsNavFocus, onMvPlayer)
+                ScreenContent(screen, vm, playerManager, playerState, homeFocus, navHomeFocus, searchNavFocus, settingsFocus, settingsNavFocus, searchFieldFocus, onMvPlayer)
             }
             if (!isHome) {
                 CapsuleNav(
@@ -663,6 +669,7 @@ private fun ScreenShell(
                     navFocus = navHomeFocus,
                     searchFocus = searchNavFocus,
                     settingsFocus = settingsNavFocus,
+                    onEnterSearch = { runCatching { searchFieldFocus.requestFocus() } },
                     onNavOrigin = onNavOrigin,
                 )
             }
@@ -681,6 +688,7 @@ private fun ScreenContent(
     searchNavFocus: FocusRequester,
     settingsFocus: FocusRequester,
     settingsNavFocus: FocusRequester,
+    searchFieldFocus: FocusRequester,
     onMvPlayer: (MvPlayerController?) -> Unit,
 ) {
     when (screen) {
@@ -756,6 +764,7 @@ private fun ScreenContent(
             onFocusTopBar = {
                 runCatching { searchNavFocus.requestFocus() }
             },
+            fieldFocus = searchFieldFocus,
         )
 
         Screen.Library -> LibraryScreen(
@@ -832,6 +841,7 @@ private fun CapsuleNav(
     navFocus: FocusRequester,
     searchFocus: FocusRequester,
     settingsFocus: FocusRequester,
+    onEnterSearch: () -> Unit,
     onNavOrigin: (Screen, Offset) -> Unit,
 ) {
     // 把每个全屏入口按钮的中心点报给上层，用于圆点扩张/收缩动画的圆心定位
@@ -941,6 +951,7 @@ private fun CapsuleNav(
                 Icons.Filled.Search,
                 selected == Screen.Search,
                 modifier = Modifier.focusRequester(searchFocus),
+                onEnter = onEnterSearch,
             ) { onSelect(Screen.Search) }
             // 设置按钮收进胶囊里，排在搜索下面
             CapsuleItem(
@@ -966,11 +977,10 @@ private fun VinylNavItem(
     val focused by interaction.collectIsFocusedAsState()
     val pressed by interaction.collectIsPressedAsState()
     val shape = RoundedCornerShape(19.dp)
-    // 和 CapsuleItem 同一套：默认浅色纯白背景上白色高亮块看不出来，焦点态改成深灰底。
-    val plainLight = !AppTheme.isDark && AppTheme.backgroundPath.isNullOrBlank()
-    val focusFill = if (plainLight) Color(0xFF52575F) else Color(0xCCFFFFFF)
-    val pressedFill = if (plainLight) Color(0xFF3C4047) else Color(0xF5FFFFFF)
-    val selectedFill = if (plainLight) Color(0x14000000) else Color(0x66FFFFFF)
+    // 焦点态统一用白色高亮：浅色皮肤默认背景已经换成壁纸图，不再有"纯白底上白色高亮看不见"的问题。
+    val focusFill = Color(0xCCFFFFFF)
+    val pressedFill = Color(0xF5FFFFFF)
+    val selectedFill = Color(0x66FFFFFF)
     val scale by animateFloatAsState(
         when {
             pressed -> 0.88f
@@ -1087,21 +1097,23 @@ private fun CapsuleItem(
     playing: Boolean = false,
     compact: Boolean = false,
     avatarUrl: String? = null,
+    onEnter: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
+    val selfFocus = remember { FocusRequester() }
     val focused by interaction.collectIsFocusedAsState()
     val pressed by interaction.collectIsPressedAsState()
     val shape = RoundedCornerShape(17.dp)
-    // 默认浅色皮肤是纯白背景：白色高亮块 + 白色描边在它上面完全看不出来，焦点在哪只能靠字重猜。
-    // 这种场景下聚焦态改成深灰底 + 白字；选了自定义壁纸或用深色皮肤时沿用原来的白色高亮。
-    val plainLight = !AppTheme.isDark && AppTheme.backgroundPath.isNullOrBlank()
-    val focusFill = if (plainLight) Color(0xFF52575F) else Color(0xCCFFFFFF)
-    val pressedFill = if (plainLight) Color(0xFF3C4047) else Color(0xF5FFFFFF)
-    val focusStroke = if (plainLight) Color(0xFF52575F) else Color.White
-    val selectedFill = if (plainLight) Color(0x14000000) else Color(0x66FFFFFF)
+    // 焦点态统一用白色高亮（和深色皮肤同一套）。
+    // 以前浅色皮肤默认是纯白背景，白色高亮看不见，才临时换成墨色底；现在浅色默认背景是壁纸图，
+    // 那套墨色逻辑删掉了。
+    val focusFill = Color(0xCCFFFFFF)
+    val pressedFill = Color(0xF5FFFFFF)
+    val focusStroke = Color.White
+    val selectedFill = Color(0x66FFFFFF)
     val contentColor = when {
-        focused -> if (plainLight) Color.White else Color(0xFF0A0A0A)
+        focused -> Color(0xFF0A0A0A)
         selected -> Color(0xFF0A0A0A)
         else -> Foam
     }
@@ -1136,9 +1148,34 @@ private fun CapsuleItem(
                 if (focused) focusStroke else Color.Transparent,
                 shape,
             )
-            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .focusRequester(selfFocus)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = {
+                    // 手指/鼠标点胶囊不会把焦点带过来，而切页会把原来的焦点节点整个销毁，
+                    // 结果下一次按方向键时焦点是从头开始找、落到胶囊第一个按钮上。
+                    // 这里点完立刻把焦点按回自己。
+                    runCatching { selfFocus.requestFocus() }
+                    onClick()
+                },
+            )
             // 链尾显式挂一个 focusable：只有 clickable 自带的焦点目标时，外部 requestFocus() 会静默失败。
             .focusable(interactionSource = interaction)
+            // 右键进页面：靠 Compose 几何搜索不可靠（页面入口离胶囊太远时会跳到胶囊第一个按钮上），
+            // 所以这里显式把焦点交给页面自己的入口节点。
+            .onPreviewKeyEvent { event ->
+                if (
+                    onEnter != null &&
+                    event.type == KeyEventType.KeyDown &&
+                    event.key == Key.DirectionRight
+                ) {
+                    onEnter()
+                    true
+                } else {
+                    false
+                }
+            }
             .padding(horizontal = 2.dp, vertical = if (compact) 4.dp else 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {

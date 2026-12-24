@@ -48,6 +48,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -83,9 +84,9 @@ fun SearchScreen(
     playerState: PlayerUiState,
     onPlay: (Song, List<Song>, Int) -> Unit,
     onFocusTopBar: () -> Unit,
+    // 输入框的 requester 由上层持有：胶囊「搜索」按钮按右键要直接把焦点送进输入框。
+    fieldFocus: FocusRequester,
 ) {
-    val hotFocus = remember { FocusRequester() }
-    val fieldFocus = remember { FocusRequester() }
     val firstResultFocus = remember { FocusRequester() }
     val searchButtonFocus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -98,19 +99,19 @@ fun SearchScreen(
     val leaveDown: () -> Unit = {
         when {
             vm.searchResults.isNotEmpty() -> runCatching { firstResultFocus.requestFocus() }
-            vm.hotWords.isNotEmpty() -> runCatching { hotFocus.requestFocus() }
             else -> runCatching { searchButtonFocus.requestFocus() }
         }
     }
     val leaveUp: () -> Unit = { onFocusTopBar() }
 
-    LaunchedEffect(vm.searchResults.size, vm.hasSearched, vm.hotWords.size) {
+    // 只在本页自己发起过搜索时才把焦点交给第一条结果。
+    // 以前这里还会抢「热搜词」的焦点：热搜词是异步加载的，加载完就把焦点从胶囊（或搜索框）
+    // 拽到底部热搜上，所以从胶囊进页永远落不到搜索框。现在热搜区整个删掉了。
+    LaunchedEffect(vm.searchResults.size, vm.hasSearched) {
         if (vm.enteredFromNav && !searchedHere) return@LaunchedEffect
         kotlinx.coroutines.delay(160)
         if (vm.searchResults.isNotEmpty()) {
             runCatching { firstResultFocus.requestFocus() }
-        } else if (vm.hotWords.isNotEmpty()) {
-            runCatching { hotFocus.requestFocus() }
         }
     }
 
@@ -130,39 +131,26 @@ fun SearchScreen(
             },
             onLeaveDown = leaveDown,
             onLeaveUp = leaveUp,
+            fieldFocus = fieldFocus,
             searchButtonFocus = searchButtonFocus,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(58.dp)
-                .focusRequester(fieldFocus),
+                .height(58.dp),
         )
         Text(
             "遥控器：OK 键盘 · ↓ 离开输入框 · ↑ 返回顶部标签",
-            color = Dim.copy(alpha = 0.75f),
+            color = Color.White,
+            style = androidx.compose.ui.text.TextStyle(
+                // 白字压在浅色壁纸上会糊，加一圈很淡的投影托住它。
+                shadow = androidx.compose.ui.graphics.Shadow(
+                    color = Color(0x99000000),
+                    offset = androidx.compose.ui.geometry.Offset(0f, 1f),
+                    blurRadius = 4f,
+                ),
+            ),
             fontSize = 9.sp,
             modifier = Modifier.padding(start = 18.dp, top = 4.dp),
         )
-
-        Spacer(Modifier.height(9.dp))
-
-        if (vm.hotWords.isNotEmpty() && vm.searchResults.isEmpty()) {
-            Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                vm.hotWords.take(4).forEachIndexed { index, word ->
-                    HotChip(
-                        word = word,
-                        modifier = if (index == 0) Modifier.focusRequester(hotFocus) else Modifier,
-                        onUp = onFocusTopBar,
-                        onClick = { search(word) },
-                    )
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                vm.hotWords.drop(4).take(4).forEach { word ->
-                    HotChip(word = word, onUp = onFocusTopBar, onClick = { search(word) })
-                }
-            }
-        }
 
         Spacer(Modifier.height(12.dp))
 
@@ -190,7 +178,7 @@ fun SearchScreen(
         } else if (vm.hasSearched && vm.searchResults.isEmpty()) {
             EmptyState(
                 "没有捞到「${vm.searchText}」",
-                "换一个关键词试试，或点上面的热搜词",
+                "换一个关键词试试",
             )
         } else if (vm.searchResults.isNotEmpty()) {
             val hitTotal = if (vm.searchTotal > 0) vm.searchTotal else vm.searchResults.size
@@ -239,7 +227,9 @@ fun SearchScreen(
                                         event.type == KeyEventType.KeyDown &&
                                         event.key == Key.DirectionUp
                                     ) {
-                                        onFocusTopBar()
+                                        // 第一条结果按上键回到搜索框（再按一次上键才回胶囊），
+                                        // 以前是直接跳胶囊，页内上下就断了一截。
+                                        runCatching { fieldFocus.requestFocus() }
                                         true
                                     } else {
                                         false
@@ -307,35 +297,44 @@ private fun SearchField(
     onSearch: () -> Unit,
     onLeaveDown: () -> Unit,
     onLeaveUp: () -> Unit,
+    fieldFocus: FocusRequester,
     searchButtonFocus: FocusRequester,
     modifier: Modifier = Modifier,
 ) {
     var fieldFocused by remember { mutableStateOf(false) }
     val focused = fieldFocused
     val keyboard = LocalSoftwareKeyboardController.current
+    // 记下最近一次触摸时间：方向键把焦点送进输入框时不要自动弹软键盘（遥控器上会盖掉半个页面），
+    // 手指点进来的则照常弹。OK 键始终可以主动叫出键盘。
+    var lastTouch by remember { mutableStateOf(0L) }
+    // 搜索框固定纯白底，所以框内所有前景色都跟着换成深色，否则深色皮肤下白字会直接消失在白底上。
+    val ink = Color(0xFF111111)
+    val inkSoft = Color(0xFF5A6068)
+    val accent = Color(0xFF1E6BFF)
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(50))
-            .background(
-                Brush.horizontalGradient(
-                    listOf(
-                        if (focused) HoverGlass else Glass,
-                        if (focused) GlassStrong else HoverGlass,
-                    ),
-                ),
-            )
+            .background(Color.White)
             .border(
                 if (focused) 2.dp else 1.dp,
-                if (focused) Aqua.copy(alpha = 0.75f) else Line,
+                if (focused) accent else Color(0x33000000),
                 RoundedCornerShape(50),
             )
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent()
+                        lastTouch = System.currentTimeMillis()
+                    }
+                }
+            }
             .padding(start = 18.dp, end = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
             Icons.Filled.Search,
             contentDescription = null,
-            tint = if (focused) Aqua else Dim,
+            tint = if (focused) accent else inkSoft,
             modifier = Modifier.size(20.dp),
         )
         Spacer(Modifier.width(11.dp))
@@ -344,9 +343,15 @@ private fun SearchField(
             onValueChange = onValueChange,
             modifier = Modifier
                 .weight(1f)
+                .focusRequester(fieldFocus)
                 .onFocusChanged { state ->
                     fieldFocused = state.isFocused
-                    if (!state.isFocused) keyboard?.hide()
+                    if (!state.isFocused) {
+                        keyboard?.hide()
+                    } else if (System.currentTimeMillis() - lastTouch > 400L) {
+                        // 遥控器方向键送进来的焦点：把自动弹出的软键盘按回去。
+                        keyboard?.hide()
+                    }
                 }
                 .onPreviewKeyEvent { event ->
                     if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
@@ -370,17 +375,17 @@ private fun SearchField(
                 },
             singleLine = true,
             textStyle = TextStyle(
-                color = Foam,
+                color = ink,
                 fontSize = 17.sp,
                 fontWeight = FontWeight.Medium,
             ),
-            cursorBrush = SolidColor(Aqua),
+            cursorBrush = SolidColor(accent),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = { onSearch() }),
             decorationBox = { inner ->
                 Box(contentAlignment = Alignment.CenterStart) {
                     if (value.isEmpty()) {
-                        Text("搜索歌曲 / 歌手…", color = Dim, fontSize = 15.sp)
+                        Text("搜索歌曲 / 歌手…", color = Color(0xFF8A8F98), fontSize = 15.sp)
                     }
                     inner()
                 }
@@ -397,7 +402,7 @@ private fun SearchField(
                     ) { onValueChange("") },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Filled.Close, contentDescription = "清空", tint = Dim, modifier = Modifier.size(16.dp))
+                Icon(Icons.Filled.Close, contentDescription = "清空", tint = inkSoft, modifier = Modifier.size(16.dp))
             }
         }
         Spacer(Modifier.width(5.dp))
@@ -419,50 +424,3 @@ private fun SearchField(
         )
     }
 }
-
-@Composable
-private fun HotChip(
-    word: String,
-    modifier: Modifier = Modifier,
-    onUp: (() -> Unit)? = null,
-    onClick: () -> Unit,
-) {
-    val interaction = remember { MutableInteractionSource() }
-    val focused by interaction.collectIsFocusedAsState()
-    Row(
-        modifier = modifier
-            .onPreviewKeyEvent { event ->
-                if (
-                    onUp != null &&
-                    event.type == KeyEventType.KeyDown &&
-                    event.key == Key.DirectionUp
-                ) {
-                    onUp()
-                    true
-                } else {
-                    false
-                }
-            }
-            .height(38.dp)
-            .clip(RoundedCornerShape(50))
-            .background(if (focused) HoverGlass else Glass)
-            .border(
-                1.dp,
-                if (focused) Aqua.copy(alpha = 0.55f) else Line,
-                RoundedCornerShape(50),
-            )
-            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
-            .padding(horizontal = 15.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = word,
-            color = if (focused) Foam else Mist,
-            fontSize = 12.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.width(120.dp),
-        )
-    }
-}
-

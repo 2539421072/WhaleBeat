@@ -39,6 +39,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Backspace
@@ -98,6 +99,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -1098,16 +1100,20 @@ private fun SongbookPane(
     )
     var capsuleFocused by remember { mutableStateOf(false) }
     var paneHasFocus by remember { mutableStateOf(false) }
+    // 触屏点箭头也能展开：手指不会把焦点带进面板，所以不能按「焦点离开就收起」的规则
+    // 把它立刻收回去；焦点真的进过面板之后（遥控器 / 鼠标），回到原来的规则。
+    var touchExpanded by remember { mutableStateOf(false) }
     val accent = LocalAccent.current
 
     // 列表内容（打开歌单 / 敲字母切搜索结果）换掉的那一瞬间，原来聚焦的那一行会被移除，
     // 焦点会短暂报「无焦点」；这段时间不能当成焦点离开了面板。
     var contentSwapAt by remember { mutableStateOf(0L) }
     LaunchedEffect(contentKey) { contentSwapAt = System.currentTimeMillis() }
+    LaunchedEffect(paneHasFocus) { if (paneHasFocus) touchExpanded = false }
 
     // 焦点离开整个面板就立刻收起（不再等待确认）；只有列表内容刚换、聚焦行被替换的那一瞬间除外
-    LaunchedEffect(paneHasFocus, expanded) {
-        if (expanded && !paneHasFocus) {
+    LaunchedEffect(paneHasFocus, expanded, touchExpanded) {
+        if (expanded && !paneHasFocus && !touchExpanded) {
             delay(0)
             // 内容刚换时新列表会把焦点接回来，接回来这个 effect 会被取消；一直接不回来才按离开处理
             while (!paneHasFocus && System.currentTimeMillis() - contentSwapAt < 400) {
@@ -1138,34 +1144,19 @@ private fun SongbookPane(
                     if (it.isFocused) onExpand()
                 }
                 .focusable()
-                .clickable { onExpand() },
+                .clickable {
+                    if (expanded) {
+                        touchExpanded = false
+                        onCollapse()
+                    } else {
+                        touchExpanded = true
+                        onExpand()
+                    }
+                },
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            val tint = if (capsuleFocused) Color.White else Color.White.copy(alpha = 0.9f)
-            // 「»」两个折线自绘：比原来的图标高约两倍、线条粗约三倍，电视上远看也认得出方向。
-            Canvas(Modifier.size(width = 36.dp, height = 52.dp)) {
-                val stroke = 6.5.dp.toPx()
-                val h = size.height
-                val span = 14.dp.toPx()
-                val gap = 13.dp.toPx()
-                val startX = (size.width - (span + gap)) / 2f
-                val top = stroke / 2f
-                val bottom = h - stroke / 2f
-                for (i in 0..1) {
-                    val ox = startX + i * gap
-                    val path = Path().apply {
-                        moveTo(ox, top)
-                        lineTo(ox + span, h / 2f)
-                        lineTo(ox, bottom)
-                    }
-                    drawPath(
-                        path = path,
-                        color = tint,
-                        style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
-                    )
-                }
-            }
+            PaneChevrons(tint = if (capsuleFocused) Color.White else Color.White.copy(alpha = 0.9f))
         }
 
         // 展开态：完整点歌本（酷狗歌单 / 搜索结果 + 键盘）
@@ -1178,6 +1169,56 @@ private fun SongbookPane(
             ) {
                 content()
             }
+        }
+
+        // 触屏展开后焦点不在面板里，箭头就留在原地当「收起」把手，再点一下收回去。
+        // 遥控器 / 鼠标靠焦点展开时不显示，免得挡住卡片内容。
+        if (expanded && !paneHasFocus && touchExpanded) {
+            Row(
+                Modifier
+                    .align(Alignment.CenterStart)
+                    .width(44.dp)
+                    .height(96.dp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(Color(0x66000000))
+                    .clickable {
+                        touchExpanded = false
+                        onCollapse()
+                    },
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                PaneChevrons(tint = Color.White)
+            }
+        }
+    }
+}
+
+/**
+ * 点歌本左侧的「»」双折线箭头：比原来的图标高约两倍、线条粗约三倍，电视上远看也认得出方向。
+ */
+@Composable
+private fun PaneChevrons(tint: Color) {
+    Canvas(Modifier.size(width = 36.dp, height = 52.dp)) {
+        val stroke = 6.5.dp.toPx()
+        val h = size.height
+        val span = 14.dp.toPx()
+        val gap = 13.dp.toPx()
+        val startX = (size.width - (span + gap)) / 2f
+        val top = stroke / 2f
+        val bottom = h - stroke / 2f
+        for (i in 0..1) {
+            val ox = startX + i * gap
+            val path = Path().apply {
+                moveTo(ox, top)
+                lineTo(ox + span, h / 2f)
+                lineTo(ox, bottom)
+            }
+            drawPath(
+                path = path,
+                color = tint,
+                style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
         }
     }
 }
@@ -2558,6 +2599,21 @@ private fun KtvStage(
             modifier = Modifier.fillMaxSize(),
         )
 
+        // 触屏点一下画面 = 按 OK：观赏模式下把控制层唤出来（触屏设备没有 OK 键）。
+        // 控制层或抽屉开着时这一层根本不挂上去，按钮自己的点击不会被打断。
+        if (drawer == null && !controlsOpen) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTapGestures {
+                            controlsOpen = true
+                            focusIndex = 0
+                        }
+                    },
+            )
+        }
+
         // 加载 / 错误遮罩
         if (state.loading || state.error != null) {
             Box(
@@ -2750,7 +2806,9 @@ private fun KtvStage(
                             if (isPauseFocused) 2.dp else 1.dp,
                             if (isPauseFocused) KtvColors.Cyan else KtvColors.Line,
                             RoundedCornerShape(50),
-                        ),
+                        )
+                        // 触屏没有 OK 键：手指点这个大按钮等于按 OK（暂停 / 继续）
+                        .clickable { playback.togglePlayPause() },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(

@@ -63,7 +63,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.whalebeat.tv.BuildConfig
-import com.whalebeat.tv.CrashLogger
 import com.whalebeat.tv.api.ApiServer
 import com.whalebeat.tv.api.ThemeUploadServer
 import com.whalebeat.tv.data.AudioQuality
@@ -98,14 +97,15 @@ fun SettingsScreen(
     val prefs = remember { context.getSharedPreferences("whale_settings", 0) }
     var showApiSheet by remember { mutableStateOf(false) }
     var showBgSheet by remember { mutableStateOf(false) }
-    var showCrashSheet by remember { mutableStateOf(false) }
     var bgError by remember { mutableStateOf<String?>(null) }
     // 播放音质：默认「无损优先」，写进 whale_settings，KuGouClient 每次解析播放地址时读。
     var quality by remember { mutableStateOf(AudioQuality.fromKey(prefs.getString("audio_quality", null))) }
-    var crashLogs by remember { mutableStateOf(CrashLogger.logs(context)) }
 
     fun applyBackground(path: String) {
         AppTheme.backgroundPath = path
+        // 背景图固定写同一个文件名，路径不变就不会触发重组、Coil 也会命中旧缓存。
+        // 版本号自增，背景层才会重新解码新图。
+        AppTheme.backgroundVersion++
         prefs.edit().putString("custom_bg", path).apply()
     }
 
@@ -224,7 +224,7 @@ fun SettingsScreen(
                     hint = when {
                         bgError != null -> bgError!!
                         AppTheme.backgroundPath != null -> "已使用自定义背景图，可在主页看到"
-                        else -> "默认深海 / 纸感背景；也可以选图或手机扫码上传自己的图片"
+                        else -> "默认背景：浅色皮肤是自带壁纸图，深色皮肤是深海；也可以选图或手机扫码上传自己的图片"
                     },
                 ) {
                     Row(
@@ -258,6 +258,7 @@ fun SettingsScreen(
                                 text = "恢复默认",
                                 onClick = {
                                     AppTheme.backgroundPath = null
+                                    AppTheme.backgroundVersion++
                                     prefs.edit().remove("custom_bg").apply()
                                     runCatching { ThemeUploadServer.backgroundFile(context).delete() }
                                 },
@@ -294,46 +295,6 @@ fun SettingsScreen(
                     )
                 }
 
-                SettingsRow(
-                    title = "崩溃日志",
-                    hint = crashLogs.firstOrNull()?.let { file ->
-                        val summary = CrashLogger.summarize(file)
-                        "最近一次：${if (summary.length > 48) summary.take(48) + "…" else summary}"
-                    } ?: "暂无崩溃记录",
-                ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        TvButton(
-                            text = "查看",
-                            onClick = { showCrashSheet = true },
-                            primary = crashLogs.isNotEmpty(),
-                            compact = true,
-                            modifier = Modifier
-                                .focusProperties { left = navFocus }
-                                .onPreviewKeyEvent { event ->
-                                    if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionLeft) {
-                                        runCatching { navFocus.requestFocus() }
-                                        true
-                                    } else {
-                                        false
-                                    }
-                                },
-                        )
-                        if (crashLogs.isNotEmpty()) {
-                            TvButton(
-                                text = "清空",
-                                onClick = {
-                                    CrashLogger.clear(context)
-                                    crashLogs = CrashLogger.logs(context)
-                                },
-                                primary = false,
-                                compact = true,
-                            )
-                        }
-                    }
-                }
             }
 
             Spacer(Modifier.height(18.dp))
@@ -404,9 +365,6 @@ fun SettingsScreen(
             onApplied = { path -> bgError = null; applyBackground(path) },
             onDismiss = { showBgSheet = false },
         )
-    }
-    if (showCrashSheet) {
-        CrashLogSheet(onDismiss = { showCrashSheet = false })
     }
 }
 
@@ -680,8 +638,15 @@ private fun Segmented(
                     .border(
                         if (focused) 2.dp else 0.dp,
                         if (focused) {
-                            // 已选中的深色胶囊上用白色选框，未选中的浅底上用鲸蓝，避免选框与底色同色而“消失”
-                            if (on) Color.White else if (AppTheme.isDark) Color.White else WhaleBlue
+                            // 已选中时描边要跟选中底色反差开：深色皮肤选中底是淡灰，用深色描边；
+                            // 浅色皮肤选中底是近黑，用白色描边。未选中的浅底上用鲸蓝/白。
+                            if (on) {
+                                if (AppTheme.isDark) Color(0xFF111111) else Color.White
+                            } else if (AppTheme.isDark) {
+                                Color.White
+                            } else {
+                                WhaleBlue
+                            }
                         } else {
                             Color.Transparent
                         },
@@ -694,7 +659,8 @@ private fun Segmented(
                 Text(
                     label,
                     color = when {
-                        on -> Color.White
+                        // 深色皮肤下选中底是淡灰（WhaleBlue），白字压在淡灰上根本看不清，改成深色字。
+                        on -> if (AppTheme.isDark) Color(0xFF111111) else Color.White
                         focused -> Foam
                         else -> Mist
                     },
@@ -768,143 +734,5 @@ private fun BlurControl(value: Int, onChange: (Int) -> Unit) {
         }
         Spacer(Modifier.width(12.dp))
         Text("$value%", color = if (focused) Foam else Mist, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-    }
-}
-
-/**
- * 崩溃日志查看面板：最新一条在前，可以翻看历史（最多保留 10 条）。
- * 文本区自己吃上下键做滚动，返回键直接关闭。
- */
-@Composable
-private fun CrashLogSheet(onDismiss: () -> Unit) {
-    BackHandler { onDismiss() }
-    val context = LocalContext.current
-    val closeFocus = remember { FocusRequester() }
-    val scope = rememberCoroutineScope()
-    val logs = remember { CrashLogger.logs(context) }
-    var index by remember { mutableStateOf(0) }
-    val current = logs.getOrNull(index)
-    val scroll = rememberScrollState()
-    val textInteraction = remember { MutableInteractionSource() }
-    val textFocused by textInteraction.collectIsFocusedAsState()
-
-    LaunchedEffect(index) { scroll.scrollTo(0) }
-    LaunchedEffect(Unit) {
-        delay(150)
-        runCatching { closeFocus.requestFocus() }
-    }
-
-    val veil = if (AppTheme.isDark) Color(0xFF070C16) else Color(0xFFF7F9FC)
-    val cardSolid = if (AppTheme.isDark) Color(0xFF0E1626) else Color(0xFFFFFFFF)
-
-    Box(
-        Modifier
-            .fillMaxSize()
-            .background(veil)
-            .onPreviewKeyEvent { event ->
-                val isDpad = event.key == Key.DirectionUp || event.key == Key.DirectionDown ||
-                    event.key == Key.DirectionLeft || event.key == Key.DirectionRight
-                // 没有日志时面板里只有「关闭」一个可聚焦的东西：方向键一律把焦点按回它。
-                if (isDpad && event.type == KeyEventType.KeyDown && current == null) {
-                    closeFocus.requestFocus()
-                    true
-                } else {
-                    false
-                }
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(
-            Modifier
-                .width(920.dp)
-                .clip(RoundedCornerShape(26.dp))
-                .background(cardSolid)
-                .border(1.dp, Line, RoundedCornerShape(26.dp))
-                .padding(30.dp),
-        ) {
-            Text("崩溃日志", color = Foam, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(6.dp))
-            Text(
-                if (logs.isEmpty()) {
-                    "还没有崩溃记录。App 异常退出时会把设备信息和完整堆栈写到本机，下次打开可以在这里查看。"
-                } else {
-                    "共 ${logs.size} 条（最多保留最近 10 条）· 正在看第 ${index + 1} 条"
-                },
-                color = Mist,
-                fontSize = 12.sp,
-                lineHeight = 18.sp,
-            )
-            Spacer(Modifier.height(16.dp))
-
-            if (current != null) {
-                val body = remember(current) { CrashLogger.readText(current) }
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(360.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(if (AppTheme.isDark) Color(0x14FFFFFF) else Color(0x0B101828))
-                        .border(
-                            if (textFocused) 2.dp else 1.dp,
-                            if (textFocused) WhaleBlue else Line,
-                            RoundedCornerShape(16.dp),
-                        )
-                        .focusable(interactionSource = textInteraction)
-                        .onPreviewKeyEvent { event ->
-                            if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                            when (event.key) {
-                                Key.DirectionUp -> {
-                                    scope.launch { scroll.animateScrollBy(-180f) }
-                                    true
-                                }
-
-                                Key.DirectionDown -> {
-                                    scope.launch { scroll.animateScrollBy(180f) }
-                                    true
-                                }
-
-                                else -> false
-                            }
-                        }
-                        .verticalScroll(scroll)
-                        .padding(14.dp),
-                ) {
-                    Text(
-                        body,
-                        color = Foam,
-                        fontSize = 11.sp,
-                        lineHeight = 16.sp,
-                        fontFamily = FontFamily.Monospace,
-                    )
-                }
-                Spacer(Modifier.height(8.dp))
-                Text(current.absolutePath, color = Dim, fontSize = 10.sp)
-                Spacer(Modifier.height(18.dp))
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (logs.size > 1) {
-                    TvButton(
-                        text = "上一条",
-                        onClick = { index = (index - 1).coerceAtLeast(0) },
-                        primary = false,
-                        compact = true,
-                    )
-                    TvButton(
-                        text = "下一条",
-                        onClick = { index = (index + 1).coerceAtMost(logs.lastIndex) },
-                        primary = false,
-                        compact = true,
-                    )
-                }
-                TvButton(
-                    text = "关闭",
-                    onClick = onDismiss,
-                    modifier = Modifier.focusRequester(closeFocus),
-                    primary = true,
-                    compact = true,
-                )
-            }
-        }
     }
 }

@@ -37,6 +37,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -79,6 +80,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -499,6 +501,26 @@ fun MvScreen(
             .focusable(),
     ) {
         MvVideoLayer(state = state, controller = controller)
+
+        // 触屏点一下画面 = 按 OK：没有控制条时把控制条唤出来（触屏设备没有 OK 键）。
+        // 控制条或抽屉开着时这一层根本不挂上去，按钮自己的点击不会被打断。
+        if (drawer == null && !controlsOpen && state.queue.isNotEmpty()) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTapGestures {
+                            controlsOpen = true
+                            hudVisible = true
+                            // 焦点先落在播放键上，↑ 才有「从按钮行上到进度条」这条路。
+                            scope.launch {
+                                delay(140)
+                                runCatching { playFocus.requestFocus() }
+                            }
+                        }
+                    },
+            )
+        }
 
         if (state.queue.isEmpty()) {
             MvEmptyState(
