@@ -170,6 +170,8 @@ fun TvButton(
     icon: ImageVector? = null,
     primary: Boolean = false,
     compact: Boolean = false,
+    dense: Boolean = false,
+    centered: Boolean = false,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
@@ -202,18 +204,29 @@ fun TvButton(
             )
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(
-                horizontal = if (compact) 16.dp else 24.dp,
-                vertical = if (compact) 9.dp else 13.dp,
+                horizontal = when {
+                    dense -> 8.dp
+                    compact -> 16.dp
+                    else -> 24.dp
+                },
+                vertical = when {
+                    dense -> 7.dp
+                    compact -> 9.dp
+                    else -> 13.dp
+                },
             ),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(9.dp),
+        horizontalArrangement = Arrangement.spacedBy(
+            if (dense) 5.dp else 9.dp,
+            if (centered) Alignment.CenterHorizontally else Alignment.Start,
+        ),
     ) {
         if (icon != null) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
                 tint = if (primary) primaryText else Foam,
-                modifier = Modifier.size(if (compact) 17.dp else 20.dp),
+                modifier = Modifier.size(if (dense) 15.dp else if (compact) 17.dp else 20.dp),
             )
         }
         Text(
@@ -221,6 +234,8 @@ fun TvButton(
             color = if (primary) primaryText else Foam,
             style = if (compact) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
+            maxLines = if (dense) 1 else Int.MAX_VALUE,
+            softWrap = !dense,
         )
     }
 }

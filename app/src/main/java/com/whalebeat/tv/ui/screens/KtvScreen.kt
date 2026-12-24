@@ -13,10 +13,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -75,6 +77,7 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -530,11 +533,19 @@ private fun KtvPicker(
 
             val capsuleFocus = remember { FocusRequester() }
             val firstItemFocus = remember { FocusRequester() }
-            val headerFocus = remember { FocusRequester() }
+            // 歌单里的「返回歌单」按钮：列表第一项按上键直接落到它上面
+            val backFocus = remember { FocusRequester() }
             val keyboardFocus = remember { FocusRequester() }
             val cardFocus = remember { FocusRequester() }
             val controlsFocus = remember { FocusRequester() }
             val queueBtnFocus = remember { FocusRequester() }
+            // 已点抽屉里「收起」按钮的 requester
+            val queueCloseFocus = remember { FocusRequester() }
+            // 抽屉内节点上报焦点状态：目前只用于诊断日志。
+            // 抽屉的焦点进出完全由抽屉自己管（弹出时抢焦点 + 边界按键吞掉 + 行内手动交接），
+            // 外层这个 Box 并不是抽屉的父节点，在这里拦按键对抽屉一点用都没有。
+            val reportQueueInside: (Boolean) -> Unit = { has ->
+            }
             var paneExpanded by remember { mutableStateOf(false) }
             var keysHaveFocus by remember { mutableStateOf(false) }
 
@@ -547,14 +558,18 @@ private fun KtvPicker(
                 }
             }
 
-            // 面板展开后把焦点交给列表第一项（列表还没布局出来就退到标题行）；收起时把焦点还给视频
+            // 面板展开后把焦点交给列表第一项；列表还没布局出来就退到键盘首键；收起时把焦点还给视频
             LaunchedEffect(paneExpanded) {
+                // 已点抽屉开着的时候绝不能抢焦点：抽屉是模态的，焦点必须留在抽屉里
+                if (queueOpen) return@LaunchedEffect
                 if (paneExpanded) {
                     delay(300)
+                    if (queueOpen) return@LaunchedEffect
                     val ok = runCatching { firstItemFocus.requestFocus() }.isSuccess
-                    if (!ok) runCatching { headerFocus.requestFocus() }
+                    if (!ok) runCatching { keyboardFocus.requestFocus() }
                 } else {
                     delay(160)
+                    if (queueOpen) return@LaunchedEffect
                     runCatching { cardFocus.requestFocus() }
                 }
             }
@@ -563,22 +578,31 @@ private fun KtvPicker(
             // 焦点会整个丢掉导致面板被收起；这里把焦点接回列表第一项（焦点本来就在键盘上就不动）。
             LaunchedEffect(query, openedPlaylist) {
                 if (!paneExpanded) return@LaunchedEffect
+                if (queueOpen) return@LaunchedEffect
                 delay(150)
+                if (queueOpen) return@LaunchedEffect
                 if (!keysHaveFocus) {
                     val ok = runCatching { firstItemFocus.requestFocus() }.isSuccess
-                    if (!ok) runCatching { headerFocus.requestFocus() }
+                    if (!ok) {
+                        val fallback = if (query.isBlank() && openedPlaylist != null) backFocus else keyboardFocus
+                        runCatching { fallback.requestFocus() }
+                    }
                 }
             }
 
             BackHandler {
                 when {
                     queueOpen -> closeQueue()
+                    // 人在某个歌单里：返回键先回上一级的歌单选择，而不是把整个面板收起来
+                    openedPlaylist != null -> openedPlaylist = null
                     paneExpanded -> paneExpanded = false
                     else -> onExit()
                 }
             }
 
-            Box(Modifier.fillMaxSize()) {
+            Box(
+                Modifier.fillMaxSize(),
+            ) {
                 Row(
                     Modifier
                         .fillMaxSize()
@@ -613,6 +637,7 @@ private fun KtvPicker(
                                                 if (backFocused) Color.White.copy(alpha = 0.9f) else Color.Transparent,
                                                 RoundedCornerShape(11.dp),
                                             )
+                                            .focusRequester(backFocus)
                                             .onFocusChanged { backFocused = it.isFocused }
                                             .focusable()
                                             .clickable { openedPlaylist = null },
@@ -647,12 +672,9 @@ private fun KtvPicker(
                                     }
                                     Spacer(Modifier.width(9.dp))
                                 }
-                                Column(
-                                    Modifier
-                                        .weight(1f)
-                                        .focusRequester(headerFocus)
-                                        .focusable(),
-                                ) {
+                                // 标题只做展示，不参与焦点：否则列表第一项按上键会落到没有高亮的标题上，
+                                // 看起来就像焦点凭空消失。
+                                Column(Modifier.weight(1f)) {
                                     Text(
                                         when {
                                             query.isNotBlank() -> "搜索结果"
@@ -735,7 +757,14 @@ private fun KtvPicker(
                                             itemsIndexed(playlistSongs, key = { _, it -> it.hash.ifBlank { it.id } }) { index, songItem ->
                                                 SongRow(
                                                     song = songItem,
-                                                    modifier = if (index == 0) Modifier.focusRequester(firstItemFocus) else Modifier,
+                                                    modifier = if (index == 0) {
+                                                        Modifier
+                                                            .focusRequester(firstItemFocus)
+                                                            // 已经在歌单里：上键直接去「返回歌单」，不会跳出面板
+                                                            .focusProperties { up = backFocus }
+                                                    } else {
+                                                        Modifier
+                                                    },
                                                     inQueue = state.queue.any { it.title == songItem.title },
                                                     onClickRow = {
                                                         scope.launch {
@@ -833,19 +862,27 @@ private fun KtvPicker(
                     }
 
                     // -------- 中：状态行 + 16:9 画面 + 播放控件 + 当前歌曲信息 --------
-                    Column(
+                    BoxWithConstraints(
                         Modifier
                             .weight(1f)
                             .fillMaxHeight(),
-                        verticalArrangement = Arrangement.Center,
-                        horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
+                        // 视频下面固定要留给控件行（54dp）和当前歌曲条：先把这部分高度扣掉，
+                        // 视频放不下就按 16:9 收窄宽度——否则矮屏（电视 720dp 高）会把底部进度条顶出屏幕。
+                        val reservedHeight = 208.dp
+                        val videoHeight = (maxHeight - reservedHeight).coerceAtLeast(160.dp)
+                        val videoWidth = minOf(maxWidth, 920.dp, videoHeight * 16f / 9f)
+
+                        Column(
+                            Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
                         var cardFocused by remember { mutableStateOf(false) }
 
                         Box(
                             Modifier
-                                .widthIn(max = 920.dp)
-                                .fillMaxWidth()
+                                .width(videoWidth)
                                 .aspectRatio(16f / 9f)
                                 .clip(RoundedCornerShape(22.dp))
                                 .background(Color.Black)
@@ -899,9 +936,7 @@ private fun KtvPicker(
 
                         // 播放控件：原来视频上方的四个按钮改成下面这排控件，并补上暂停/播放、快进快退、上一首
                         Row(
-                            Modifier
-                                .widthIn(max = 920.dp)
-                                .fillMaxWidth(),
+                            Modifier.width(videoWidth),
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -994,7 +1029,7 @@ private fun KtvPicker(
 
                         Spacer(Modifier.height(14.dp))
 
-                        Box(Modifier.widthIn(max = 920.dp).fillMaxWidth()) {
+                        Box(Modifier.width(videoWidth)) {
                             NowPlayingStrip(
                                 musicNo = state.song?.musicno,
                                 title = state.song?.title,
@@ -1006,6 +1041,7 @@ private fun KtvPicker(
                                 nextSinger = state.nextSong?.singer,
                                 queueCount = state.queue.size,
                             )
+                        }
                         }
                     }
 
@@ -1021,6 +1057,8 @@ private fun KtvPicker(
                 PickerQueueDrawer(
                     state = state,
                     playback = playback,
+                    closeFocus = queueCloseFocus,
+                    onInsideChange = reportQueueInside,
                     onClose = closeQueue,
                     onPlay = { idx ->
                         playback.playFromQueue(idx)
@@ -1937,19 +1975,33 @@ private fun Modifier.frostedLight(shape: RoundedCornerShape): Modifier =
         )
         .border(1.dp, Frost.Border, shape)
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun PickerQueueDrawer(
     state: KtvPlayback.State,
     playback: KtvPlayback,
+    closeFocus: FocusRequester,
+    onInsideChange: (Boolean) -> Unit,
     onClose: () -> Unit,
     onPlay: (Int) -> Unit,
     onToast: (String) -> Unit,
 ) {
     BackHandler { onClose() }
-    val closeFocus = remember { FocusRequester() }
     // 这个 requester 必须真正挂在「收起」按钮上；没挂载时 requestFocus() 会直接抛异常把应用带崩
     val focusClose: () -> Unit = { runCatching { closeFocus.requestFocus() } }
-    LaunchedEffect(Unit) { focusClose() }
+    // 抽屉刚弹出时点歌台那边可能还有兜底逻辑在抢焦点。
+    // 注意：requestFocus() 只要不抛异常就算「成功返回」，但这不等于真的拿到了焦点，
+    // 所以这里必须以「收起」实际报焦点」为准，拿不到就一直重试。
+    var closeGotFocus by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        repeat(12) {
+            if (closeGotFocus) {
+                return@LaunchedEffect
+            }
+            val r = runCatching { closeFocus.requestFocus() }
+            delay(150)
+        }
+    }
     Box(Modifier.fillMaxSize().background(Color(0x55000000))) {
         Column(
             Modifier
@@ -1958,15 +2010,17 @@ private fun PickerQueueDrawer(
                 .width(430.dp)
                 .padding(top = 76.dp, bottom = 22.dp, end = 18.dp)
                 .frostedLight(RoundedCornerShape(24.dp))
-                .onPreviewKeyEvent { e ->
-                    if (e.type != KeyEventType.KeyDown) false
-                    else when (e.key) {
-                        Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight -> {
-                            focusClose()
-                            true
-                        }
-                        else -> false
-                    }
+                // focusGroup 是必须的：FocusProperties.exit 只在焦点组边界上生效，
+                // 不加的话从「收起」按左键焦点会直接穿到背后的视频卡片上。
+                .focusGroup()
+                // 方向键在抽屉里正常走（上下选歌、左右去「顶歌 / 删除」）；
+                // 焦点不许离开抽屉：要出去就按回「收起」，否则会跑到背后的点歌台上而抽屉还开着。
+                .focusProperties { exit = { closeFocus } }
+                // Column 上也挂一个焦点监听：一来把「焦点在不在抽屉里」上报给外层，
+                // 二来这个监听会让抽屉整块在焦点树里成为可解析的目标，
+                // 去掉它的话抽屉刚弹出时 requestFocus(收起) 会静默失效、焦点留在背后。
+                .onFocusChanged {
+                    onInsideChange(it.hasFocus)
                 }
                 .padding(16.dp),
         ) {
@@ -1978,7 +2032,26 @@ private fun PickerQueueDrawer(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f),
                 )
-                FrostPill(text = "收起", focusRequester = closeFocus, onClick = onClose)
+                FrostPill(
+                    text = "收起",
+                    focusRequester = closeFocus,
+                    onFocusChange = {
+                        closeGotFocus = it
+                        onInsideChange(it)
+                    },
+                    // 抽屉是模态的：收起按钮的左、上、右都没有抽屉内的邻居，直接吞掉，
+                    // 否则焦点会穿到背后的点歌台 / 视频卡片上，而抽屉还开着。
+                    modifier = Modifier.onPreviewKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown) {
+                        }
+                        if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        when (event.key) {
+                            Key.DirectionLeft, Key.DirectionUp, Key.DirectionRight -> true
+                            else -> false
+                        }
+                    },
+                    onClick = onClose,
+                )
             }
             Spacer(Modifier.height(10.dp))
             if (state.queue.isEmpty()) {
@@ -1988,6 +2061,11 @@ private fun PickerQueueDrawer(
                     itemsIndexed(state.queue, key = { idx, s -> "${s.musicno}_$idx" }) { idx, s ->
                         val playing = state.song?.musicno == s.musicno
                         var focused by remember { mutableStateOf(false) }
+                        // 行内「行 → 顶歌 → 删除」的焦点全靠这几个 requester 手动交接：
+                        // 靠 Compose 自己按几何位置找右侧焦点在这台设备上不生效（行内右键没反应）。
+                        val rowFocus = remember { FocusRequester() }
+                        val topFocus = remember { FocusRequester() }
+                        val removeFocus = remember { FocusRequester() }
                         Row(
                             Modifier
                                 .fillMaxWidth()
@@ -2008,8 +2086,31 @@ private fun PickerQueueDrawer(
                                     },
                                     RoundedCornerShape(12.dp),
                                 )
-                                .onFocusChanged { focused = it.isFocused }
+                                .focusRequester(rowFocus)
+                                .onFocusChanged {
+                                    focused = it.isFocused
+                                    onInsideChange(it.hasFocus)
+                                }
                                 .focusable()
+                                .onPreviewKeyEvent { event ->
+                                    if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                    // 焦点已经进到行内的「顶歌 / 删除」上：这一层必须放行，
+                                    // 否则行的拦截会先于子节点执行，把左右键全吞掉。
+                                    if (!focused) return@onPreviewKeyEvent false
+                                    when (event.key) {
+                                        // 左边是背后的点歌台，焦点不许出去
+                                        Key.DirectionLeft -> true
+                                        // 右边交给行内的「顶歌」
+                                        Key.DirectionRight -> {
+                                            runCatching { topFocus.requestFocus() }
+                                            true
+                                        }
+                                        // 第一行往上回「收起」，最后一行往下吞掉
+                                        Key.DirectionUp -> if (idx == 0) { focusClose(); true } else false
+                                        Key.DirectionDown -> idx >= state.queue.lastIndex
+                                        else -> false
+                                    }
+                                }
                                 .clickable {
                                     focusClose()
                                     onPlay(idx)
@@ -2040,6 +2141,8 @@ private fun PickerQueueDrawer(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
+                            // 「顶歌 / 删除」原来只有 clickable，遥控器根本选不到；补上焦点目标和高亮。
+                            var topFocused by remember { mutableStateOf(false) }
                             Text(
                                 "顶歌",
                                 color = Frost.Gold,
@@ -2047,6 +2150,34 @@ private fun PickerQueueDrawer(
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
+                                    .background(if (topFocused) Color(0x33FFFFFF) else Color.Transparent)
+                                    .border(
+                                        if (topFocused) 1.dp else 0.dp,
+                                        if (topFocused) Color.White else Color.Transparent,
+                                        RoundedCornerShape(8.dp),
+                                    )
+                                    .focusRequester(topFocus)
+                                    .onFocusChanged {
+                                        topFocused = it.isFocused
+                                        onInsideChange(it.hasFocus)
+                                    }
+                                    .focusable()
+                                    .onPreviewKeyEvent { event ->
+                                        if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                        when (event.key) {
+                                            // 上下留给行与行之间；左右在「行 → 顶歌 → 删除」里手动交接
+                                            Key.DirectionUp, Key.DirectionDown -> true
+                                            Key.DirectionLeft -> {
+                                                runCatching { rowFocus.requestFocus() }
+                                                true
+                                            }
+                                            Key.DirectionRight -> {
+                                                runCatching { removeFocus.requestFocus() }
+                                                true
+                                            }
+                                            else -> false
+                                        }
+                                    }
                                     .clickable {
                                         playback.moveToNext(idx)
                                         onToast("已把「${s.title}」顶到下一首")
@@ -2054,6 +2185,7 @@ private fun PickerQueueDrawer(
                                     }
                                     .padding(horizontal = 6.dp, vertical = 5.dp),
                             )
+                            var removeFocused by remember { mutableStateOf(false) }
                             Text(
                                 "删除",
                                 color = Frost.Danger,
@@ -2061,6 +2193,30 @@ private fun PickerQueueDrawer(
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
+                                    .background(if (removeFocused) Color(0x33FFFFFF) else Color.Transparent)
+                                    .border(
+                                        if (removeFocused) 1.dp else 0.dp,
+                                        if (removeFocused) Color.White else Color.Transparent,
+                                        RoundedCornerShape(8.dp),
+                                    )
+                                    .focusRequester(removeFocus)
+                                    .onFocusChanged {
+                                        removeFocused = it.isFocused
+                                        onInsideChange(it.hasFocus)
+                                    }
+                                    .focusable()
+                                    .onPreviewKeyEvent { event ->
+                                        if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                        when (event.key) {
+                                            // 删除已经是行内最右，再往右是抽屉外，吞掉；左键回「顶歌」
+                                            Key.DirectionUp, Key.DirectionDown, Key.DirectionRight -> true
+                                            Key.DirectionLeft -> {
+                                                runCatching { topFocus.requestFocus() }
+                                                true
+                                            }
+                                            else -> false
+                                        }
+                                    }
                                     .clickable {
                                         playback.removeAt(idx)
                                         focusClose()
@@ -2081,11 +2237,13 @@ private fun FrostPill(
     icon: ImageVector? = null,
     active: Boolean = false,
     focusRequester: FocusRequester? = null,
+    onFocusChange: ((Boolean) -> Unit)? = null,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
     Row(
-        Modifier
+        modifier
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
             .clip(RoundedCornerShape(50))
             .background(
@@ -2100,7 +2258,10 @@ private fun FrostPill(
                 if (focused) Color.White else Frost.Line,
                 RoundedCornerShape(50),
             )
-            .onFocusChanged { focused = it.isFocused }
+            .onFocusChanged {
+                focused = it.isFocused
+                onFocusChange?.invoke(it.hasFocus)
+            }
             .focusable()
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 7.dp),

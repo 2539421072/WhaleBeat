@@ -45,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -90,6 +91,7 @@ import kotlinx.coroutines.launch
 fun SettingsScreen(
     onBack: () -> Unit,
     restoreFocus: FocusRequester,
+    navFocus: FocusRequester,
     autoFocus: Boolean = true,
 ) {
     val context = LocalContext.current
@@ -150,6 +152,7 @@ fun SettingsScreen(
                         options = listOf("浅色", "深海"),
                         selected = if (AppTheme.isDark) 1 else 0,
                         firstChipFocus = restoreFocus,
+                        leftFocus = navFocus,
                         onSelect = { i ->
                             AppTheme.isDark = i == 1
                             prefs.edit().putBoolean("dark_theme", AppTheme.isDark).apply()
@@ -163,6 +166,7 @@ fun SettingsScreen(
                 ) {
                     Segmented(
                         options = AppTheme.fontScaleOptions.map { it.second },
+                        leftFocus = navFocus,
                         selected = AppTheme.fontScaleOptions.indexOfFirst { it.first == AppTheme.fontScale }
                             .coerceAtLeast(0),
                         onSelect = { i ->
@@ -179,6 +183,7 @@ fun SettingsScreen(
                     Segmented(
                         options = listOf("关闭", "开启"),
                         selected = if (AppTheme.reducedMotion) 1 else 0,
+                        leftFocus = navFocus,
                         onSelect = { i ->
                             AppTheme.reducedMotion = i == 1
                             prefs.edit().putBoolean("reduced_motion", AppTheme.reducedMotion).apply()
@@ -193,6 +198,7 @@ fun SettingsScreen(
                     Segmented(
                         options = listOf("关闭", "开启"),
                         selected = if (AppTheme.petEnabled) 1 else 0,
+                        leftFocus = navFocus,
                         onSelect = { i ->
                             AppTheme.petEnabled = i == 1
                             prefs.edit().putBoolean("pet_enabled", AppTheme.petEnabled).apply()
@@ -230,6 +236,16 @@ fun SettingsScreen(
                             onClick = { runCatching { pickImage.launch(arrayOf("image/*")) } },
                             primary = AppTheme.backgroundPath == null,
                             compact = true,
+                            modifier = Modifier
+                                .focusProperties { left = navFocus }
+                                .onPreviewKeyEvent { event ->
+                                    if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionLeft) {
+                                        runCatching { navFocus.requestFocus() }
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                },
                         )
                         TvButton(
                             text = "扫码上传",
@@ -268,6 +284,7 @@ fun SettingsScreen(
                 ) {
                     Segmented(
                         options = AudioQuality.values().map { it.label },
+                        leftFocus = navFocus,
                         selected = AudioQuality.values().indexOf(quality).coerceAtLeast(0),
                         onSelect = { i ->
                             val picked = AudioQuality.values()[i]
@@ -293,6 +310,16 @@ fun SettingsScreen(
                             onClick = { showCrashSheet = true },
                             primary = crashLogs.isNotEmpty(),
                             compact = true,
+                            modifier = Modifier
+                                .focusProperties { left = navFocus }
+                                .onPreviewKeyEvent { event ->
+                                    if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionLeft) {
+                                        runCatching { navFocus.requestFocus() }
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                },
                         )
                         if (crashLogs.isNotEmpty()) {
                             TvButton(
@@ -334,6 +361,7 @@ fun SettingsScreen(
                         Segmented(
                             options = listOf("关闭", "开启"),
                             selected = if (AppTheme.apiEnabled) 1 else 0,
+                            leftFocus = navFocus,
                             onSelect = { i ->
                                 val on = i == 1
                                 AppTheme.apiEnabled = on
@@ -605,6 +633,7 @@ private fun Segmented(
     selected: Int,
     onSelect: (Int) -> Unit,
     firstChipFocus: FocusRequester? = null,
+    leftFocus: FocusRequester? = null,
 ) {
     Row(
         Modifier
@@ -620,6 +649,25 @@ private fun Segmented(
             Box(
                 Modifier
                     .then(if (i == 0 && firstChipFocus != null) Modifier.focusRequester(firstChipFocus) else Modifier)
+                    // 行内第一个按钮按左键：跳回胶囊，而不是串到上一行 / 下一行的按钮上。
+                    // focusProperties.left 在这台设备的 Compose 上实测不生效（焦点照样串行），
+                    // 所以再叠一层按键拦截兜底。
+                    .then(
+                        if (i == 0 && leftFocus != null) {
+                            Modifier
+                                .focusProperties { left = leftFocus }
+                                .onPreviewKeyEvent { event ->
+                                    if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionLeft) {
+                                        runCatching { leftFocus.requestFocus() }
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+                        } else {
+                            Modifier
+                        },
+                    )
                     .height(32.dp)
                     .clip(RoundedCornerShape(50))
                     .background(

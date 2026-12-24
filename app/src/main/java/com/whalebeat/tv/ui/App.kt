@@ -159,6 +159,9 @@ fun WhaleBeatApp(
     val navHomeFocus = remember { FocusRequester() }
     val searchNavFocus = remember { FocusRequester() }
     val settingsFocus = remember { FocusRequester() }
+    // 胶囊「设置」按钮专用：settingsFocus 已经挂在设置页第一行那个 chip 上（restoreFocus / firstChipFocus），
+    // 同一个 FocusRequester 挂两个节点时 requestFocus() 会落到后挂的那个，页内按左键就永远跳不回胶囊。
+    val settingsNavFocus = remember { FocusRequester() }
     // 记录左侧胶囊里「歌词黑胶 / MV / KTV」按钮在屏幕上的中心点，用作全屏页圆点动画的起止圆心
     val navOrigins = remember { mutableStateMapOf<Screen, Offset>() }
 
@@ -326,6 +329,7 @@ fun WhaleBeatApp(
                             navHomeFocus = navHomeFocus,
                             searchNavFocus = searchNavFocus,
                             settingsFocus = settingsFocus,
+                            settingsNavFocus = settingsNavFocus,
                             onMvPlayer = onMvPlayer,
                             onNavOrigin = { target, offset -> navOrigins[target] = offset },
                         )
@@ -622,12 +626,13 @@ private fun ScreenShell(
     navHomeFocus: FocusRequester,
     searchNavFocus: FocusRequester,
     settingsFocus: FocusRequester,
+    settingsNavFocus: FocusRequester,
     onMvPlayer: (MvPlayerController?) -> Unit,
     onNavOrigin: (Screen, Offset) -> Unit = { _, _ -> },
 ) {
     val isHome = screen == Screen.Home
     if (screen.isImmersive()) {
-        ScreenContent(screen, vm, playerManager, playerState, homeFocus, navHomeFocus, searchNavFocus, settingsFocus, onMvPlayer)
+        ScreenContent(screen, vm, playerManager, playerState, homeFocus, navHomeFocus, searchNavFocus, settingsFocus, settingsNavFocus, onMvPlayer)
     } else {
         Box(Modifier.fillMaxSize()) {
             OceanBackground(Modifier.fillMaxSize()) {}
@@ -643,7 +648,7 @@ private fun ScreenShell(
                     .fillMaxSize()
                     .padding(start = if (isHome) 0.dp else 78.dp),
             ) {
-                ScreenContent(screen, vm, playerManager, playerState, homeFocus, navHomeFocus, searchNavFocus, settingsFocus, onMvPlayer)
+                ScreenContent(screen, vm, playerManager, playerState, homeFocus, navHomeFocus, searchNavFocus, settingsFocus, settingsNavFocus, onMvPlayer)
             }
             if (!isHome) {
                 CapsuleNav(
@@ -657,6 +662,7 @@ private fun ScreenShell(
                     onLogin = { vm.openLogin() },
                     navFocus = navHomeFocus,
                     searchFocus = searchNavFocus,
+                    settingsFocus = settingsNavFocus,
                     onNavOrigin = onNavOrigin,
                 )
             }
@@ -674,6 +680,7 @@ private fun ScreenContent(
     navHomeFocus: FocusRequester,
     searchNavFocus: FocusRequester,
     settingsFocus: FocusRequester,
+    settingsNavFocus: FocusRequester,
     onMvPlayer: (MvPlayerController?) -> Unit,
 ) {
     when (screen) {
@@ -781,6 +788,9 @@ private fun ScreenContent(
         Screen.Settings -> SettingsScreen(
             onBack = { vm.openRoot(Screen.Home) },
             restoreFocus = settingsFocus,
+            // 每行最左边那个按钮按左键要跳回胶囊，而不是串到下一行。
+            // 必须用胶囊按钮自己的 requester：settingsFocus 挂在设置页第一个 chip 上。
+            navFocus = settingsNavFocus,
             // 从胶囊点进来时焦点留在胶囊按钮上，不往设置页里跳。
             autoFocus = !vm.enteredFromNav,
         )
@@ -821,6 +831,7 @@ private fun CapsuleNav(
     onLogin: () -> Unit,
     navFocus: FocusRequester,
     searchFocus: FocusRequester,
+    settingsFocus: FocusRequester,
     onNavOrigin: (Screen, Offset) -> Unit,
 ) {
     // 把每个全屏入口按钮的中心点报给上层，用于圆点扩张/收缩动画的圆心定位
@@ -843,9 +854,12 @@ private fun CapsuleNav(
             Screen.NowPlaying -> vinylFocus
             else -> null
         } ?: return@LaunchedEffect
+        // 胶囊是在退出动画里重新挂上的，没挂载时 requestFocus() 会抛异常，所以要重试；
+        // 但一拿到焦点就立刻停手——原来固定连抢 1.4 秒，会把用户这期间按的每一个方向键都顶回去。
         repeat(12) {
-            delay(120)
-            runCatching { requester.requestFocus() }
+            delay(100)
+            val ok = runCatching { requester.requestFocus() }.isSuccess
+            if (ok) return@LaunchedEffect
         }
     }
     Column(
@@ -929,7 +943,12 @@ private fun CapsuleNav(
                 modifier = Modifier.focusRequester(searchFocus),
             ) { onSelect(Screen.Search) }
             // 设置按钮收进胶囊里，排在搜索下面
-            CapsuleItem("设置", Icons.Filled.Settings, selected == Screen.Settings) { onSelect(Screen.Settings) }
+            CapsuleItem(
+                "设置",
+                Icons.Filled.Settings,
+                selected == Screen.Settings,
+                modifier = Modifier.focusRequester(settingsFocus),
+            ) { onSelect(Screen.Settings) }
         }
     }
 }

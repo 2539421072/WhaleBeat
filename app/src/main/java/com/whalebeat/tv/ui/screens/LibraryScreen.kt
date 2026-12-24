@@ -309,15 +309,30 @@ private fun ProfileTile(
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.height(3.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // 按钮行铺满卡片内容宽并等分：窄卡（电视 5 列墙）下也不会把「退出」挤成两行。
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 if (account.loggedIn) {
                     TvButton(
                         text = if (loading) "同步中" else "同步",
                         onClick = onSync,
                         icon = if (loading) null else Icons.Filled.Refresh,
                         compact = true,
+                        dense = true,
+                        centered = true,
+                        modifier = Modifier.weight(1f),
                     )
-                    TvButton("退出", onLogout, icon = Icons.Filled.ExitToApp, compact = true)
+                    TvButton(
+                        text = "退出",
+                        onClick = onLogout,
+                        icon = Icons.Filled.ExitToApp,
+                        compact = true,
+                        dense = true,
+                        centered = true,
+                        modifier = Modifier.weight(1f),
+                    )
                 } else {
                     TvButton(
                         text = "扫码登录",
@@ -325,7 +340,11 @@ private fun ProfileTile(
                         icon = Icons.Filled.Person,
                         primary = true,
                         compact = true,
-                        modifier = Modifier.focusRequester(loginFocus),
+                        dense = true,
+                        centered = true,
+                        modifier = Modifier
+                            .focusRequester(loginFocus)
+                            .weight(1f),
                     )
                 }
             }
