@@ -72,6 +72,7 @@ import com.whalebeat.tv.ui.theme.IceBlue
 import com.whalebeat.tv.ui.theme.Line
 import com.whalebeat.tv.ui.theme.Mist
 import com.whalebeat.tv.ui.theme.WhaleBlue
+import com.whalebeat.tv.ui.theme.motionSpec
 import kotlin.math.sin
 import kotlin.random.Random
 
@@ -122,14 +123,14 @@ fun TvCard(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
-    val scale by animateFloatAsState(if (focused) 1.045f else 1f, tween(150), label = "cardScale")
+    val scale by animateFloatAsState(if (focused) 1.045f else 1f, motionSpec(tween(150)), label = "cardScale")
     val borderColor by animateColorAsState(
         when {
             focused && AppTheme.isDark -> Color.White
             focused -> WhaleBlue
             else -> Line
         },
-        tween(150),
+        motionSpec(tween(150)),
         label = "cardBorder",
     )
     Box(

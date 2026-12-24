@@ -173,6 +173,19 @@ class KaraokeController(
         }
     }
 
+    /**
+     * 从舞台退回到选歌列表。满屏之后顶栏是让出来的，BACK 直接退到主页会太「远」，
+     * 先回到列表换一首更顺手；队列留着，回来还能接着唱。
+     */
+    fun backToList() {
+        playJob?.cancel()
+        playerManager.pauseForMv()
+        visual.pause()
+        _state.update {
+            it.copy(index = -1, isPlaying = false, positionMs = 0L, notice = null)
+        }
+    }
+
     // ------------------------------------------------------------------
     // 播放控制
     // ------------------------------------------------------------------
@@ -233,6 +246,34 @@ class KaraokeController(
             if (videoState.value.isPlaying) visual.pause() else visual.play()
         } else {
             playerManager.togglePlayPause()
+        }
+    }
+
+    /**
+     * 实时位置，给歌词逐帧刷新用。**不经过 state**：state 是 250ms 一跳的，
+     * 拿它推进高亮就会一格一格蹦。这里直接问底层播放器要当前毫秒数。
+     */
+    fun livePositionMs(): Long {
+        val s = _state.value
+        val track = s.current ?: return s.positionMs
+        if (s.visual == KtvVisual.KTV && track.mv != null) {
+            return visual.positionMs()
+        }
+        val player = playerManager.player
+        if (player.currentMediaItem != null) return player.currentPosition
+        return s.positionMs
+    }
+
+    /**
+     * 现在是不是真的在出声。歌词插值只在播放中往外推：暂停时位置不该继续走，
+     * 否则字会自己往前爬。
+     */
+    fun isPlayingNow(): Boolean {
+        val s = _state.value
+        return if (s.visual == KtvVisual.KTV && s.current?.mv != null) {
+            videoState.value.isPlaying
+        } else {
+            playerManager.player.isPlaying
         }
     }
 

@@ -5,24 +5,27 @@ import android.content.Context
 import android.content.ContextWrapper
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -32,11 +35,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Movie
@@ -56,72 +56,89 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
-import com.whalebeat.tv.R
+import com.whalebeat.tv.MainActivity
 import com.whalebeat.tv.api.ApiNavigation
+import com.whalebeat.tv.data.AccountState
+import com.whalebeat.tv.data.Song
 import com.whalebeat.tv.player.MvPlayerController
+import com.whalebeat.tv.player.PlaybackKeepService
 import com.whalebeat.tv.player.PlayerManager
+import com.whalebeat.tv.player.PlayerUiState
 import com.whalebeat.tv.ui.components.CoverArt
 import com.whalebeat.tv.ui.components.EmptyState
 import com.whalebeat.tv.ui.components.EqualizerBars
 import com.whalebeat.tv.ui.components.OceanBackground
 import com.whalebeat.tv.ui.components.PetView
 import com.whalebeat.tv.ui.components.TvButton
-import com.whalebeat.tv.ui.components.WhaleBadge
-import com.whalebeat.tv.ui.components.WhaleMark
 import com.whalebeat.tv.ui.components.formatDuration
 import com.whalebeat.tv.ui.screens.DetailScreen
 import com.whalebeat.tv.ui.screens.HomeScreen
-import com.whalebeat.tv.ui.screens.LibraryScreen
 import com.whalebeat.tv.ui.screens.KtvScreen
+import com.whalebeat.tv.ui.screens.LibraryScreen
 import com.whalebeat.tv.ui.screens.MvScreen
 import com.whalebeat.tv.ui.screens.PlaylistsScreen
 import com.whalebeat.tv.ui.screens.RanksScreen
 import com.whalebeat.tv.ui.screens.SearchScreen
 import com.whalebeat.tv.ui.screens.SettingsScreen
-import com.whalebeat.tv.data.AccountState
 import com.whalebeat.tv.ui.theme.Abyss
 import com.whalebeat.tv.ui.theme.AppTheme
 import com.whalebeat.tv.ui.theme.Aqua
-import com.whalebeat.tv.ui.theme.CardBottom
-import com.whalebeat.tv.ui.theme.CardTop
 import com.whalebeat.tv.ui.theme.Dim
 import com.whalebeat.tv.ui.theme.Foam
-import com.whalebeat.tv.ui.theme.Gold
-import com.whalebeat.tv.ui.theme.Glass
 import com.whalebeat.tv.ui.theme.IceBlue
 import com.whalebeat.tv.ui.theme.Line
 import com.whalebeat.tv.ui.theme.Mist
-import com.whalebeat.tv.ui.theme.OceanNight
-import com.whalebeat.tv.ui.theme.TopBarMid
-import com.whalebeat.tv.ui.theme.TopBarStart
 import com.whalebeat.tv.ui.theme.WhaleBlue
+import com.whalebeat.tv.ui.theme.motionSpec
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import kotlin.math.hypot
+
+/** 全屏沉浸页：歌词（原正在播放）、MV、KTV。进入时走圆点扩张遮罩动画。 */
+private fun Screen.isImmersive(): Boolean =
+    this == Screen.NowPlaying || this == Screen.Mv || this == Screen.Ktv
 
 @Composable
 fun WhaleBeatApp(
@@ -138,13 +155,16 @@ fun WhaleBeatApp(
     }
     val playerState by playerManager.state.collectAsState()
     var errorVisible by remember { mutableStateOf(true) }
-    val homeFocus = remember { androidx.compose.ui.focus.FocusRequester() }
-    val searchTabFocus = remember { androidx.compose.ui.focus.FocusRequester() }
-    val settingsFocus = remember { androidx.compose.ui.focus.FocusRequester() }
-    // 主页按一次 BACK 直接退出太容易误触（电视上尤其），改成两下：
-    // 第一下在底部提示「再按一次返回键退出」，2 秒内没有第二下就自动撤销。
-    // 其它页面仍然是按一次就回上一层，MV 页和播放页有自己的 BACK 处理。
+    val homeFocus = remember { FocusRequester() }
+    val navHomeFocus = remember { FocusRequester() }
+    val searchNavFocus = remember { FocusRequester() }
+    val settingsFocus = remember { FocusRequester() }
+    // 记录左侧胶囊里「歌词黑胶 / MV / KTV」按钮在屏幕上的中心点，用作全屏页圆点动画的起止圆心
+    val navOrigins = remember { mutableStateMapOf<Screen, Offset>() }
+
+    // 普通页按返回：第一下只提示，2 秒内第二下弹出「后台播放 / 退出 / 取消」。
     var exitArmed by remember { mutableStateOf(false) }
+    var showExitSheet by remember { mutableStateOf(false) }
     LaunchedEffect(exitArmed) {
         if (exitArmed) {
             delay(2_000)
@@ -153,23 +173,32 @@ fun WhaleBeatApp(
     }
     BackHandler {
         when {
+            // 退出面板开着：返回键 = 取消。
+            showExitSheet -> showExitSheet = false
             vm.showLogin -> vm.closeLogin()
-            vm.screen != Screen.Home -> {
+            // 歌单 / 榜单详情：回上一层列表。
+            vm.canGoBack -> {
                 exitArmed = false
                 vm.back()
             }
+            // 日推海报墙和全屏页（歌词 / MV / KTV）：回最近停留的普通页。
+            vm.screen == Screen.Home || vm.screen.isImmersive() -> {
+                exitArmed = false
+                vm.exitFullscreen()
+            }
+            // 我的 / 歌单 / 榜单 / 搜索 / 设置：本身就是终点页，返回键不切页，
+            // 第一下只提示，2 秒内再按一次弹出退出选项。
             exitArmed -> {
                 exitArmed = false
-                context.findActivity()?.finish()
+                showExitSheet = true
             }
             else -> exitArmed = true
         }
     }
 
-    // 进 MV 页先把手里的歌停下：两条音轨同时出声只会互相打架。
-    // 退出 MV 不自动续播，用户自己按播放。
+    // 进 MV / KTV 页先把手里的歌停下：两条音轨同时出声只会互相打架。
     LaunchedEffect(vm.screen) {
-        if (vm.screen == Screen.Mv) playerManager.pauseForMv()
+        if (vm.screen == Screen.Mv || vm.screen == Screen.Ktv) playerManager.pauseForMv()
     }
 
     LaunchedEffect(playerState.error) {
@@ -181,179 +210,143 @@ fun WhaleBeatApp(
         }
     }
 
-    Box(Modifier.fillMaxSize().background(Abyss)) {
-        // The animated ocean backdrop repaints every frame. The player page is
-        // fully covered by its own album-art backdrop, so keeping the waves
-        // alive underneath it only burns frames.
-        // 播放页和 MV 页都是全屏沉浸的，海面动画在底下没人看得见，白烧帧。
-        if (vm.screen != Screen.NowPlaying && vm.screen != Screen.Mv && vm.screen != Screen.Ktv) {
-            OceanBackground(Modifier.fillMaxSize()) {}
+    // ---- 全屏页入场/退出：圆点从导航按钮位置扩张/收缩，圆周羽化（类高斯模糊）过渡到下层界面 ----
+    // 关键：用两个稳定槽位（slot0/slot1）交替承载“当前页”和“动画旧页”。切页时新页放进空闲槽位，
+    // 正在显示的旧页留在原槽位里不搬动；动画结束后只清掉旧槽位，当前页节点自始至终没被重建，
+    // 不会出现动画播完“闪一下又出现”。
+    val screen = vm.screen
+    val reveal = remember { Animatable(1f) }
+    val localDensity = LocalDensity.current
+    val config = LocalConfiguration.current
+    // 冷启动直接落在日推时胶囊还没画过、没有实测坐标；按胶囊固定布局推算「日推」按钮中心，
+    // 保证第一次退出日推时圆点也是从日推按钮处收缩而不是屏幕中心。
+    val defaultHomeOrigin = remember(localDensity.density, config.screenHeightDp) {
+        val d = localDensity.density
+        Offset(47.5f * d, config.screenHeightDp * d / 2f - 176f * d)
+    }
+    var prevScreen by remember { mutableStateOf<Screen>(screen) }
+    var transition by remember { mutableStateOf<ImmersiveTransition?>(null) }
+    var transSeq by remember { mutableStateOf(0L) }
+    var animStarted by remember { mutableStateOf(false) }
+    val slot0 = remember { mutableStateOf<Screen?>(screen) }
+    val slot1 = remember { mutableStateOf<Screen?>(null) }
+    var activeSlot by remember { mutableStateOf(0) }
+    if (screen != prevScreen) {
+        val prev = prevScreen
+        prevScreen = screen
+        val animate = !AppTheme.reducedMotion
+        val prevImmersive = prev.isImmersive()
+        val curImmersive = screen.isImmersive()
+        // 日推也是整屏海报墙：胶囊在其它基础页之间切换时不播动画，但进出日推走同一套圆点扩张/收缩。
+        val enterHome = animate && screen == Screen.Home && !curImmersive && prev != Screen.Home && !prevImmersive
+        val exitHome = animate && prev == Screen.Home && !prevImmersive && screen != Screen.Home && !curImmersive
+        val enterImmersive = animate && curImmersive && !prevImmersive
+        val exitImmersive = animate && !curImmersive && prevImmersive
+        val entering = enterHome || enterImmersive
+        val exiting = exitHome || exitImmersive
+        val revealTarget = when {
+            enterHome || exitHome -> Screen.Home
+            enterImmersive -> screen
+            exitImmersive -> prev
+            else -> null
         }
-        Box(Modifier.fillMaxSize()) {
-            Column(Modifier.fillMaxSize()) {
-                // The player page is a full-bleed ambient screen; keeping the tab
-                // bar on top would frame it and kill the effect.
-                if (vm.screen != Screen.NowPlaying && vm.screen != Screen.Mv) {
-                    TopBar(
-                        selected = vm.selectedRoot(),
-                        nowPlaying = playerState.current != null,
-                        // 每页都有这只桌宠，位置固定在设置按钮左边；"我的"页原来
-                        // 把它塞进顶部大卡片里，卡片改版后就只剩这里这一只了。
-                        // 设置里可以关掉（AppTheme.petEnabled）。
-                        showPet = AppTheme.petEnabled,
-                        searchTabFocus = searchTabFocus,
-                        account = vm.account,
-                        onSelect = { vm.openRoot(it) },
-                        onLogin = { vm.openLogin() },
-                        onAccount = {
-                            if (vm.account.loggedIn) vm.openRoot(Screen.Library) else vm.openLogin()
-                        },
-                        onOpenSettings = { vm.openRoot(Screen.Settings) },
-                    )
-                }
-                Box(Modifier.weight(1f).fillMaxWidth()) {
-                    Crossfade(
-                        targetState = vm.screen,
-                        animationSpec = tween(220),
-                        label = "screen",
-                    ) { screen ->
-                        when (screen) {
-                            Screen.Home -> HomeScreen(
-                                vm = vm,
-                                playerState = playerState,
-                                restoreFocus = homeFocus,
-                                onPlay = { song, queue, index ->
-                                    playerManager.play(song, queue, index)
-                                    vm.library.recordPlayed(song)
-                                },
-                            )
+        val origin = revealTarget?.let {
+            navOrigins[it] ?: if (it == Screen.Home) defaultHomeOrigin else Offset.Zero
+        } ?: Offset.Zero
+        transition = when {
+            entering -> ImmersiveTransition(++transSeq, from = prev, to = screen, enter = true, origin = origin)
+            exiting -> ImmersiveTransition(++transSeq, from = prev, to = screen, enter = false, origin = origin)
+            else -> null
+        }
+        animStarted = false
+        if (entering || exiting) {
+            // 新页面放进另一个空槽位，旧页面继续留在当前槽位里当动画层
+            val newSlot = 1 - activeSlot
+            if (newSlot == 0) slot0.value = screen else slot1.value = screen
+            activeSlot = newSlot
+        } else {
+            if (activeSlot == 0) {
+                slot0.value = screen
+                slot1.value = null
+            } else {
+                slot1.value = screen
+                slot0.value = null
+            }
+        }
+    }
+    LaunchedEffect(transition) {
+        val t = transition ?: return@LaunchedEffect
+        val start = if (t.enter) 0f else 1f
+        val end = if (t.enter) 1f else 0f
+        reveal.snapTo(start)
+        animStarted = true
+        reveal.animateTo(end, tween(if (t.enter) 760 else 620, easing = FastOutSlowInEasing))
+        if (transition === t) {
+            transition = null
+            // 只清掉动画旧页面所在的槽位；当前页留在自己的槽位里继续显示，不换节点。
+            if (activeSlot == 0) slot1.value = null else slot0.value = null
+        }
+    }
 
-                            Screen.Playlists -> PlaylistsScreen(
-                                vm = vm,
-                                onOpenPlaylist = vm::openPlaylist,
-                            )
-
-                            Screen.Ranks -> RanksScreen(
-                                vm = vm,
-                                onOpenRank = vm::openRank,
-                            )
-
-                            Screen.NowPlaying -> {
-                                if (playerState.current == null) {
-                                    Column(
-                                        Modifier.fillMaxSize(),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.Center,
-                                    ) {
-                                        EmptyState(
-                                            "还没有正在播放",
-                                            "去「日推」或「搜索」挑一首，播放器会在这里展开。",
-                                        )
-                                        TvButton(
-                                            "去日推",
-                                            { vm.openRoot(Screen.Home) },
-                                            primary = true,
-                                            icon = Icons.Filled.PlayArrow,
-                                        )
-                                    }
-                                } else {
-                                    PlayerScreen(
-                                        playerManager = playerManager,
-                                        onClose = { vm.openRoot(Screen.Home) },
-                                        onToggleFavorite = { vm.toggleFavorites(it) },
-                                        isFavorite = { vm.favHashes.contains(it.hash) },
-                                        favNote = vm.favMessage,
-                                        onSearchAlternative = { song ->
-                                            playerManager.clearError()
-                                            vm.openRoot(Screen.Search)
-                                            vm.search(song.title)
-                                        },
-                                    )
-                                }
-                            }
-
-                            Screen.Search -> SearchScreen(
-                                vm = vm,
-                                playerState = playerState,
-                                onPlay = { song, queue, index ->
-                                    playerManager.play(song, queue, index)
-                                    vm.library.recordPlayed(song)
-                                },
-                                onFocusTopBar = {
-                                    runCatching { searchTabFocus.requestFocus() }
-                                },
-                            )
-
-                            Screen.Library -> LibraryScreen(
-                                vm = vm,
-                                account = vm.account,
-                                playerState = playerState,
-                                onPlay = { song, queue, index ->
-                                    playerManager.play(song, queue, index)
-                                    vm.library.recordPlayed(song)
-                                },
-                                onOpenPlayer = { vm.openRoot(Screen.NowPlaying) },
-                                onOpenPlaylist = vm::openPlaylist,
-                                onLogin = { vm.openLogin() },
-                                onLogout = vm::logout,
-                                onRefreshVip = vm::refreshVip,
-                            )
-
-                            Screen.Mv -> MvScreen(
-                                vm = vm,
-                                onExit = { vm.openRoot(Screen.Home) },
-                                onActiveChange = onMvPlayer,
-                            )
-
-                            Screen.Ktv -> KtvScreen(
-                                vm = vm,
-                                playerManager = playerManager,
-                                controller = vm.ktv(playerManager),
-                                onExit = { vm.openRoot(Screen.Home) },
-                            )
-
-                            Screen.Settings -> SettingsScreen(
-                                onBack = { vm.openRoot(Screen.Home) },
-                                restoreFocus = settingsFocus,
-                            )
-
-                            is Screen.PlaylistDetail -> DetailScreen(
-                                vm = vm,
-                                playerState = playerState,
-                                onPlay = { song, queue, index ->
-                                    playerManager.play(song, queue, index)
-                                    vm.library.recordPlayed(song)
-                                },
-                            )
-
-                            is Screen.RankDetail -> DetailScreen(
-                                vm = vm,
-                                playerState = playerState,
-                                onPlay = { song, queue, index ->
-                                    playerManager.play(song, queue, index)
-                                    vm.library.recordPlayed(song)
-                                },
-                            )
-                        }
+    Box(Modifier.fillMaxSize().background(Abyss)) {
+        val t = transition
+        val activeIndex = activeSlot
+        val maskProgress = when {
+            t == null -> 1f
+            !animStarted -> if (t.enter) 0f else 1f
+            else -> reveal.value
+        }
+        val origin = t?.origin ?: Offset.Zero
+        // 两个槽位始终用固定 key 占位：当前页与动画旧页各在自己的槽位里渲染。
+        // 入场：旧页在下、当前页(新) 在上并被圆形遮罩扩张裁出；
+        // 退出：当前页(新) 在下、旧页在上并被圆形遮罩收缩裁掉。
+        for (slotIndex in 0..1) {
+            key("screen-slot-$slotIndex") {
+                val s = if (slotIndex == 0) slot0.value else slot1.value
+                if (s != null) {
+                    val isActive = slotIndex == activeIndex
+                    val maskNeeded = t != null && ((t.enter && isActive) || (!t.enter && !isActive))
+                    val z = when {
+                        t == null -> 0f
+                        t.enter -> if (isActive) 1f else 0f
+                        else -> if (isActive) 0f else 1f
+                    }
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .zIndex(z)
+                            .then(if (maskNeeded) Modifier.circleReveal(maskProgress, origin) else Modifier),
+                    ) {
+                        ScreenShell(
+                            screen = s,
+                            vm = vm,
+                            playerManager = playerManager,
+                            playerState = playerState,
+                            homeFocus = homeFocus,
+                            navHomeFocus = navHomeFocus,
+                            searchNavFocus = searchNavFocus,
+                            settingsFocus = settingsFocus,
+                            onMvPlayer = onMvPlayer,
+                            onNavOrigin = { target, offset -> navOrigins[target] = offset },
+                        )
                     }
                 }
             }
-
-            if (playerState.error != null && errorVisible) {
-                PlayerErrorToast(
-                    message = playerState.error.orEmpty(),
-                    paid = playerState.paidError,
-                    onDismiss = {
-                        errorVisible = false
-                        playerManager.clearError()
-                    },
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 28.dp),
-                )
-            }
         }
 
+        if (playerState.error != null && errorVisible) {
+            PlayerErrorToast(
+                message = playerState.error.orEmpty(),
+                paid = playerState.paidError,
+                onDismiss = {
+                    errorVisible = false
+                    playerManager.clearError()
+                },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 28.dp),
+            )
+        }
 
         if (vm.showLogin) {
             LoginOverlay(
@@ -383,260 +376,606 @@ fun WhaleBeatApp(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    "再按一次返回键退出",
-                    color = Foam,
+                    "再按一次返回键 · 退出或后台播放",
+                    // 底色是固定的深色胶囊，文字不能跟皮肤走（浅色皮肤下 Foam 是深色，会看不见）。
+                    color = Color.White,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Medium,
                 )
             }
         }
+
+        if (showExitSheet) {
+            ExitSheet(
+                onBackground = {
+                    showExitSheet = false
+                    val activity = context.findActivity()
+                    val goBackground: () -> Unit = {
+                        val song = playerState.current
+                        if (song != null) {
+                            PlaybackKeepService.start(context, song.title, song.artist)
+                        }
+                        // 退到桌面，播放器留在进程里继续放；前台服务负责别让进程被回收。
+                        activity?.moveTaskToBack(true)
+                    }
+                    // 第一次用要先过通知授权框：授权框没处理完就退桌面，框会被一起带走。
+                    if (activity is MainActivity) {
+                        activity.withNotificationPermission(goBackground)
+                    } else {
+                        goBackground()
+                    }
+                },
+                onExit = {
+                    showExitSheet = false
+                    PlaybackKeepService.stop(context)
+                    context.findActivity()?.finish()
+                },
+                onCancel = { showExitSheet = false },
+            )
+        }
+    }
+}
+
+/**
+ * 退出选项面板：后台播放 / 退出 / 取消。
+ *
+ * 沿用主页胶囊那套白色半透明玻璃；文字固定深色、不跟皮肤走，深色皮肤下也读得清。
+ * 焦点锁在三个按钮之间：左右键手动切换，上下键直接吞掉，不会跑到面板外面去。
+ */
+@Composable
+private fun ExitSheet(
+    onBackground: () -> Unit,
+    onExit: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    val requesters = remember { List(3) { FocusRequester() } }
+    var focusedIndex by remember { mutableStateOf(0) }
+
+    // 这个 Compose 版本的 requestFocus() 不返回结果，所以用「隔一会儿再请求一次」兜底：
+    // 面板刚挂上时焦点可能还没量好，第一次请求会落空。
+    LaunchedEffect(Unit) {
+        repeat(4) {
+            delay(120)
+            runCatching { requesters[0].requestFocus() }
+        }
+    }
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color(0x73000000))
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                val delta = when (event.key) {
+                    Key.DirectionLeft -> -1
+                    Key.DirectionRight -> 1
+                    else -> null
+                }
+                if (delta == null) {
+                    // 上下键吞掉：面板是唯一可操作的东西，不让焦点逃到底下那页。
+                    return@onPreviewKeyEvent event.key == Key.DirectionUp || event.key == Key.DirectionDown
+                }
+                val next = (focusedIndex + delta).coerceIn(0, requesters.lastIndex)
+                if (next != focusedIndex) {
+                    focusedIndex = next
+                    runCatching { requesters[next].requestFocus() }
+                }
+                true
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            Modifier
+                .width(540.dp)
+                .clip(RoundedCornerShape(30.dp))
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color(0xF5FFFFFF), Color(0xE2FFFFFF)),
+                    ),
+                )
+                .border(1.dp, Color(0xFFFFFFFF), RoundedCornerShape(30.dp))
+                .padding(horizontal = 34.dp, vertical = 30.dp),
+        ) {
+            Text(
+                "要离开吗？",
+                color = Color(0xFF0A0A0A),
+                fontSize = 24.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "后台播放：退到桌面，歌继续放\n退出：停止播放并关闭 App",
+                color = Color(0xA6000000),
+                fontSize = 14.sp,
+                lineHeight = 21.sp,
+            )
+            Spacer(Modifier.height(26.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                ExitChoice(
+                    label = "后台播放",
+                    primary = true,
+                    onClick = onBackground,
+                    modifier = Modifier.focusRequester(requesters[0]),
+                )
+                ExitChoice(
+                    label = "退出",
+                    primary = false,
+                    onClick = onExit,
+                    modifier = Modifier.focusRequester(requesters[1]),
+                )
+                ExitChoice(
+                    label = "取消",
+                    primary = false,
+                    onClick = onCancel,
+                    modifier = Modifier.focusRequester(requesters[2]),
+                )
+            }
+        }
     }
 }
 
 @Composable
-private fun TopBar(
-    selected: Screen,
-    nowPlaying: Boolean,
-    showPet: Boolean,
-    searchTabFocus: androidx.compose.ui.focus.FocusRequester,
-    account: AccountState,
-    onSelect: (Screen) -> Unit,
-    onLogin: () -> Unit,
-    onAccount: () -> Unit,
-    onOpenSettings: () -> Unit,
+private fun ExitChoice(
+    label: String,
+    primary: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    val now by produceState(initialValue = Date()) {
-        while (true) {
-            value = Date()
-            delay(30_000)
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val pressed by interaction.collectIsPressedAsState()
+    val shape = RoundedCornerShape(22.dp)
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.96f else 1f,
+        animationSpec = motionSpec(tween(120)),
+        label = "exitChoiceScale",
+    )
+    Box(
+        modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(shape)
+            .background(
+                if (primary) {
+                    Brush.verticalGradient(listOf(WhaleBlue, WhaleBlue.copy(alpha = 0.86f)))
+                } else {
+                    Brush.verticalGradient(listOf(Color(0x14101828), Color(0x0A101828)))
+                },
+            )
+            .border(
+                width = if (focused) 2.dp else 1.dp,
+                // 深色主按钮上用白色选框，浅色次按钮上用鲸蓝，避免选框和底色同色而“消失”。
+                color = when {
+                    !focused -> Color(0x2E101828)
+                    primary -> Color.White
+                    else -> WhaleBlue
+                },
+                shape = shape,
+            )
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            // 链尾显式 focusable：只有 clickable 时外部 requestFocus() 会静默失败。
+            .focusable(interactionSource = interaction)
+            .padding(horizontal = 24.dp, vertical = 13.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            color = if (primary) Color.White else Color(0xFF0A0A0A),
+            fontSize = 16.sp,
+            fontWeight = if (primary) FontWeight.SemiBold else FontWeight.Medium,
+        )
+    }
+}
+
+/**
+ * 全屏页转场的圆形遮罩：从导航按钮位置扩张/收缩。
+ *
+ * 早期版本给圆周做了一圈径向羽化（类高斯模糊），实现上要整屏离屏合成（Offscreen）
+ * 再叠一层 DstIn 径向渐变遮罩，弱机器上每帧都很贵。现在改成硬边圆：直接 clipPath
+ * 裁剪，不需要离屏图层，也不需要渐变遮罩。
+ */
+private fun Modifier.circleReveal(progress: Float, origin: Offset = Offset.Zero): Modifier =
+    this.drawWithContent {
+        val p = progress.coerceIn(0f, 1f)
+        if (p <= 0.0005f) return@drawWithContent
+        val center = if (origin == Offset.Zero) Offset(size.width / 2f, size.height / 2f) else origin
+        // 从圆心到屏幕最远角的距离：保证进度 1 时完全盖满屏幕
+        val maxR = hypot(
+            maxOf(center.x, size.width - center.x),
+            maxOf(center.y, size.height - center.y),
+        )
+        val radius = (p * maxR).coerceAtLeast(1f)
+        val circle = Path().apply {
+            addOval(Rect(center.x - radius, center.y - radius, center.x + radius, center.y + radius))
+        }
+        clipPath(circle) {
+            this@drawWithContent.drawContent()
+        }
+        if (p < 1f) {
+            // 圆周一圈细亮边，标出扩张/收缩的前沿
+            drawCircle(
+                color = Color.White.copy(alpha = 0.24f * (1f - p * 0.5f) * p),
+                radius = radius,
+                center = center,
+                style = Stroke(width = 2.dp.toPx()),
+            )
         }
     }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(92.dp)
-            .background(
-                Brush.verticalGradient(
-                    listOf(TopBarStart, TopBarMid, Color.Transparent),
-                ),
-            )
-            .padding(horizontal = 44.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            // Brand tile: the shipped artwork itself, cropped into the same
-            // 13dp-radius square the vector mark used to sit in. The illustration
-            // already carries its own pale backdrop, so it needs no fill colour —
-            // only the hairline that keeps it from bleeding into the dark bar.
+
+private data class ImmersiveTransition(
+    val id: Long,
+    val from: Screen,
+    val to: Screen,
+    val enter: Boolean,
+    val origin: Offset = Offset.Zero,
+)
+
+@Composable
+private fun ScreenShell(
+    screen: Screen,
+    vm: AppViewModel,
+    playerManager: PlayerManager,
+    playerState: PlayerUiState,
+    homeFocus: FocusRequester,
+    navHomeFocus: FocusRequester,
+    searchNavFocus: FocusRequester,
+    settingsFocus: FocusRequester,
+    onMvPlayer: (MvPlayerController?) -> Unit,
+    onNavOrigin: (Screen, Offset) -> Unit = { _, _ -> },
+) {
+    val isHome = screen == Screen.Home
+    if (screen.isImmersive()) {
+        ScreenContent(screen, vm, playerManager, playerState, homeFocus, navHomeFocus, searchNavFocus, settingsFocus, onMvPlayer)
+    } else {
+        Box(Modifier.fillMaxSize()) {
+            OceanBackground(Modifier.fillMaxSize()) {}
+            val selected = when (screen) {
+                is Screen.PlaylistDetail -> Screen.Playlists
+                is Screen.RankDetail -> Screen.Ranks
+                else -> screen
+            }
+            // 日推海报墙是一个全屏页面：不占胶囊列也不画胶囊，墙面铺满整屏；
+            // 其他页面正常保留左侧 78dp 胶囊栏。进出日推时由圆点遮罩把胶囊盖住/揭开。
             Box(
                 Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(13.dp))
-                    .border(1.dp, Line, RoundedCornerShape(13.dp)),
+                    .fillMaxSize()
+                    .padding(start = if (isHome) 0.dp else 78.dp),
             ) {
-                Image(
-                    painter = painterResource(R.drawable.app_logo),
-                    contentDescription = "鲸歌",
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop,
-                )
+                ScreenContent(screen, vm, playerManager, playerState, homeFocus, navHomeFocus, searchNavFocus, settingsFocus, onMvPlayer)
             }
-            Spacer(Modifier.width(11.dp))
-            Column {
-                Text(
-                    text = "鲸歌",
-                    color = Foam,
-                    fontSize = 23.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.sp,
-                    lineHeight = 24.sp,
-                )
-                Text(
-                    text = "MUSIC PLAYER",
-                    color = Dim,
-                    fontSize = 8.sp,
-                    letterSpacing = 2.4.sp,
-                    fontWeight = FontWeight.Medium,
+            if (!isHome) {
+                CapsuleNav(
+                    vm = vm,
+                    selected = selected,
+                    account = vm.account,
+                    currentSong = playerState.current,
+                    isPlaying = playerState.isPlaying,
+                    showPet = AppTheme.petEnabled,
+                    onSelect = { vm.openRoot(it, fromNav = true) },
+                    onLogin = { vm.openLogin() },
+                    navFocus = navHomeFocus,
+                    searchFocus = searchNavFocus,
+                    onNavOrigin = onNavOrigin,
                 )
             }
         }
-        Spacer(Modifier.width(34.dp))
-        // 8 个 tab 之后每个 tab 的横向空间被压得很紧，行内间隔从 4dp 收到 2dp，
-        // 单个 tab 的内边距也在 NavTab 里收了一档，才不至于在 1080p 上换行。
-        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-            NavTab("日推", Icons.Filled.Home, selected == Screen.Home) { onSelect(Screen.Home) }
-            NavTab(
-                "正在播放",
-                Icons.Filled.PlayCircle,
-                selected == Screen.NowPlaying,
-                playing = nowPlaying,
-            ) {
-                onSelect(Screen.NowPlaying)
+    }
+}
+
+@Composable
+private fun ScreenContent(
+    screen: Screen,
+    vm: AppViewModel,
+    playerManager: PlayerManager,
+    playerState: PlayerUiState,
+    homeFocus: FocusRequester,
+    navHomeFocus: FocusRequester,
+    searchNavFocus: FocusRequester,
+    settingsFocus: FocusRequester,
+    onMvPlayer: (MvPlayerController?) -> Unit,
+) {
+    when (screen) {
+        Screen.Home -> HomeScreen(
+            vm = vm,
+            playerState = playerState,
+            restoreFocus = homeFocus,
+            onExit = { vm.exitFullscreen() },
+            onTogglePlay = { playerManager.togglePlayPause() },
+            onPlay = { song, queue, index ->
+                playerManager.play(song, queue, index)
+                vm.library.recordPlayed(song)
+            },
+        )
+
+        Screen.Playlists -> PlaylistsScreen(
+            vm = vm,
+            onOpenPlaylist = vm::openPlaylist,
+        )
+
+        Screen.Ranks -> RanksScreen(
+            vm = vm,
+            onOpenRank = vm::openRank,
+        )
+
+        Screen.NowPlaying -> {
+            if (playerState.current == null) {
+                // 无歌时也要让返回键回到进入前的普通页，而不是落到顶层返回逻辑跑回日推
+                androidx.activity.compose.BackHandler { vm.exitFullscreen() }
+                // 无歌时歌词页同样是全屏舞台，必须自带背景，否则启动圆点动画里只剩文字、背景是空的
+                Box(Modifier.fillMaxSize()) {
+                    OceanBackground(Modifier.fillMaxSize()) {}
+                    Column(
+                        Modifier.fillMaxSize(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        EmptyState(
+                            "还没有正在播放",
+                            "去「日推」或「搜索」挑一首，播放器会在这里展开。",
+                        )
+                        TvButton(
+                            "去日推",
+                            { vm.openRoot(Screen.Home) },
+                            primary = true,
+                            icon = Icons.Filled.PlayArrow,
+                        )
+                    }
+                }
+            } else {
+                PlayerScreen(
+                    playerManager = playerManager,
+                    onClose = { vm.exitFullscreen() },
+                    onToggleFavorite = { vm.toggleFavorites(it) },
+                    isFavorite = { vm.favHashes.contains(it.hash) },
+                    favNote = vm.favMessage,
+                    onSearchAlternative = { song ->
+                        playerManager.clearError()
+                        vm.openRoot(Screen.Search)
+                        vm.search(song.title)
+                    },
+                )
             }
-            // 我的紧挨着正在播放：这两页是"我这一侧"的入口，歌单/榜单/搜索是"去找歌"。
-            NavTab("我的", Icons.Filled.Person, selected == Screen.Library) { onSelect(Screen.Library) }
-            // MV 夹在「我的」和「歌单」之间：左边是"我的东西"，右边是"去找东西"，
-            // MV 更像前者——刷自己收藏/常听的歌的画面。
-            NavTab("MV", Icons.Filled.Movie, selected == Screen.Mv) { onSelect(Screen.Mv) }
-            // KTV 单独一页，紧挨着 MV：同一批歌、同一套画面，唱法不同而已。
-            NavTab("KTV", Icons.Filled.Mic, selected == Screen.Ktv) { onSelect(Screen.Ktv) }
-            NavTab("歌单", Icons.Filled.List, selected == Screen.Playlists) { onSelect(Screen.Playlists) }
-            NavTab("榜单", Icons.Filled.Star, selected == Screen.Ranks) { onSelect(Screen.Ranks) }
-            NavTab(
+        }
+
+        Screen.Search -> SearchScreen(
+            vm = vm,
+            playerState = playerState,
+            onPlay = { song, queue, index ->
+                playerManager.play(song, queue, index)
+                vm.library.recordPlayed(song)
+            },
+            onFocusTopBar = {
+                runCatching { searchNavFocus.requestFocus() }
+            },
+        )
+
+        Screen.Library -> LibraryScreen(
+            vm = vm,
+            account = vm.account,
+            playerState = playerState,
+            onPlay = { song, queue, index ->
+                playerManager.play(song, queue, index)
+                vm.library.recordPlayed(song)
+            },
+            onOpenPlayer = { vm.openRoot(Screen.NowPlaying) },
+            onOpenPlaylist = vm::openPlaylist,
+            onLogin = { vm.openLogin() },
+            onLogout = vm::logout,
+            onRefreshVip = vm::refreshVip,
+        )
+
+        Screen.Mv -> MvScreen(
+            vm = vm,
+            onExit = { vm.exitFullscreen() },
+            onActiveChange = onMvPlayer,
+        )
+
+        Screen.Ktv -> KtvScreen(
+            vm = vm,
+            playback = vm.ktvPlay,
+            onExit = { vm.exitFullscreen() },
+        )
+
+        Screen.Settings -> SettingsScreen(
+            onBack = { vm.openRoot(Screen.Home) },
+            restoreFocus = settingsFocus,
+            // 从胶囊点进来时焦点留在胶囊按钮上，不往设置页里跳。
+            autoFocus = !vm.enteredFromNav,
+        )
+
+        is Screen.PlaylistDetail -> DetailScreen(
+            vm = vm,
+            playerState = playerState,
+            onPlay = { song, queue, index ->
+                playerManager.play(song, queue, index)
+                vm.library.recordPlayed(song)
+            },
+        )
+
+        is Screen.RankDetail -> DetailScreen(
+            vm = vm,
+            playerState = playerState,
+            onPlay = { song, queue, index ->
+                playerManager.play(song, queue, index)
+                vm.library.recordPlayed(song)
+            },
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 纵向磨砂-glass 胶囊导航（取代原来的整条顶栏）
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun CapsuleNav(
+    vm: AppViewModel,
+    selected: Screen,
+    account: AccountState,
+    currentSong: Song?,
+    isPlaying: Boolean,
+    showPet: Boolean,
+    onSelect: (Screen) -> Unit,
+    onLogin: () -> Unit,
+    navFocus: FocusRequester,
+    searchFocus: FocusRequester,
+    onNavOrigin: (Screen, Offset) -> Unit,
+) {
+    // 把每个全屏入口按钮的中心点报给上层，用于圆点扩张/收缩动画的圆心定位
+    val originModifier: (Screen) -> Modifier = { target ->
+        Modifier.onGloballyPositioned { coords ->
+            val b = coords.boundsInRoot()
+            onNavOrigin(target, Offset(b.center.x, b.center.y))
+        }
+    }
+    val mvFocus = remember { FocusRequester() }
+    val ktvFocus = remember { FocusRequester() }
+    val vinylFocus = remember { FocusRequester() }
+    // 从全屏页（日推 / 歌词 / MV / KTV）退回来时，普通页不抢焦点，焦点还给刚才那颗胶囊按钮。
+    // 胶囊是在退出动画里重新挂上的，所以重试几次直到拿到焦点。
+    LaunchedEffect(vm.exitedFullscreen) {
+        val requester = when (vm.exitedFullscreen) {
+            Screen.Home -> navFocus
+            Screen.Mv -> mvFocus
+            Screen.Ktv -> ktvFocus
+            Screen.NowPlaying -> vinylFocus
+            else -> null
+        } ?: return@LaunchedEffect
+        repeat(12) {
+            delay(120)
+            runCatching { requester.requestFocus() }
+        }
+    }
+    Column(
+        Modifier
+            .fillMaxHeight()
+            .width(78.dp)
+            .padding(start = 15.dp, top = 18.dp, bottom = 18.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        if (showPet) {
+            PetView(Modifier.size(width = 36.dp, height = 42.dp))
+            Spacer(Modifier.height(3.dp))
+        }
+        // 窄版半透明白色磨砂玻璃胶囊（比上一版再窄 15%）
+        // 注意：不要给这块加 Modifier.shadow，MIUI/HyperOS 上会给模糊层画出一块白色矩形底板。
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(30.dp))
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            Color(0xD9FFFFFF),
+                            Color(0xA6FFFFFF),
+                            Color(0x80FFFFFF),
+                        ),
+                    ),
+                )
+                .border(1.dp, Color(0xCCFFFFFF), RoundedCornerShape(30.dp))
+                .padding(horizontal = 5.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            // 登录 / 已登录显示账号昵称
+            val loginLabel = if (account.loggedIn) {
+                account.nickname.trim().ifBlank { "我的" }.take(4)
+            } else {
+                "登录"
+            }
+            CapsuleItem(
+                label = loginLabel,
+                icon = Icons.Filled.Person,
+                selected = selected == Screen.Library,
+                avatarUrl = if (account.loggedIn) account.avatarUrl else null,
+                onClick = { if (account.loggedIn) onSelect(Screen.Library) else onLogin() },
+            )
+            CapsuleItem(
+                "日推",
+                Icons.Filled.Home,
+                selected == Screen.Home,
+                modifier = Modifier.focusRequester(navFocus).then(originModifier(Screen.Home)),
+            ) { onSelect(Screen.Home) }
+            // 歌单与 MV 换位、榜单与 KTV 换位
+            CapsuleItem(
+                "MV",
+                Icons.Filled.Movie,
+                selected == Screen.Mv,
+                modifier = Modifier.focusRequester(mvFocus).then(originModifier(Screen.Mv)),
+            ) { onSelect(Screen.Mv) }
+            CapsuleItem(
+                "KTV",
+                Icons.Filled.Mic,
+                selected == Screen.Ktv,
+                modifier = Modifier.focusRequester(ktvFocus).then(originModifier(Screen.Ktv)),
+            ) { onSelect(Screen.Ktv) }
+
+            // 「歌词」入口：当前歌曲封面做成的小黑胶唱片，播放时匀速转动
+            VinylNavItem(
+                song = currentSong,
+                playing = isPlaying,
+                selected = selected == Screen.NowPlaying,
+                modifier = Modifier.focusRequester(vinylFocus).then(originModifier(Screen.NowPlaying)),
+            ) { onSelect(Screen.NowPlaying) }
+            CapsuleItem("歌单", Icons.Filled.List, selected == Screen.Playlists) { onSelect(Screen.Playlists) }
+            CapsuleItem("榜单", Icons.Filled.Star, selected == Screen.Ranks) { onSelect(Screen.Ranks) }
+            CapsuleItem(
                 "搜索",
                 Icons.Filled.Search,
                 selected == Screen.Search,
-                modifier = Modifier.focusRequester(searchTabFocus),
+                modifier = Modifier.focusRequester(searchFocus),
             ) { onSelect(Screen.Search) }
-        }
-        Spacer(Modifier.weight(1f))
-        if (showPet) {
-            PetView(Modifier.size(width = 46.dp, height = 54.dp))
-            Spacer(Modifier.width(8.dp))
-        }
-        SettingsButton(onClick = onOpenSettings)
-        Spacer(Modifier.width(8.dp))
-        AccountChip(
-            account = account,
-            onLogin = onLogin,
-            onAccount = onAccount,
-        )
-        Spacer(Modifier.width(16.dp))
-        Column(horizontalAlignment = Alignment.End) {
-            Text(
-                text = SimpleDateFormat("HH:mm", Locale.getDefault()).format(now),
-                color = Foam,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Light,
-                letterSpacing = 1.sp,
-            )
-            Text(
-                text = SimpleDateFormat("M月d日 EEE", Locale.CHINA).format(now),
-                color = Dim,
-                fontSize = 10.sp,
-            )
+            // 设置按钮收进胶囊里，排在搜索下面
+            CapsuleItem("设置", Icons.Filled.Settings, selected == Screen.Settings) { onSelect(Screen.Settings) }
         }
     }
 }
 
+/** 胶囊里的小黑胶唱片：中间是当前播放歌曲的封面，正在播放时转动；暂停则停在当前角度。 */
 @Composable
-private fun SettingsButton(onClick: () -> Unit) {
-    val interaction = remember { MutableInteractionSource() }
-    val focused by interaction.collectIsFocusedAsState()
-    Box(
-        Modifier
-            .size(36.dp)
-            .clip(CircleShape)
-            .background(if (focused) NavGlass() else Color.Transparent)
-            .border(
-                if (focused) 2.dp else 1.dp,
-                if (focused) {
-                    if (AppTheme.isDark) Color.White else WhaleBlue
-                } else {
-                    Line
-                },
-                CircleShape,
-            )
-            .clickable(interactionSource = interaction, indication = null, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = Icons.Filled.Settings,
-            contentDescription = "设置",
-            tint = if (focused) Aqua else Mist,
-            modifier = Modifier.size(17.dp),
-        )
-    }
-}
-
-@Composable
-private fun AccountChip(
-    account: AccountState,
-    onLogin: () -> Unit,
-    onAccount: () -> Unit,
-) {
-    val interaction = remember { MutableInteractionSource() }
-    val focused by interaction.collectIsFocusedAsState()
-    val shape = RoundedCornerShape(50)
-    Row(
-        Modifier
-            .height(38.dp)
-            .clip(shape)
-            .background(if (focused) NavGlass() else CardTop.copy(alpha = if (AppTheme.isDark) 0.06f else 0.7f))
-            .border(
-                if (focused) 2.dp else 1.dp,
-                if (focused) {
-                    if (AppTheme.isDark) Color.White else WhaleBlue
-                } else {
-                    Line
-                },
-                shape,
-            )
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                onClick = if (account.loggedIn) onAccount else onLogin,
-            )
-            // 只留头像：8 个 tab 之后顶栏已经排满，昵称这一列在这里只是噪音，
-            // 名字和 VIP 在「我的」页里还有完整的一份。
-            .padding(horizontal = if (account.loggedIn) 6.dp else 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        if (account.loggedIn) {
-            if (!account.avatarUrl.isNullOrBlank()) {
-                AsyncImage(
-                    model = account.avatarUrl,
-                    contentDescription = account.nickname.ifBlank { "账号" },
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.size(26.dp).clip(CircleShape),
-                )
-            } else {
-                Box(
-                    Modifier
-                        .size(26.dp)
-                        .clip(CircleShape)
-                        .background(Brush.linearGradient(listOf(WhaleBlue, WhaleBlue))),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        account.nickname.take(1).ifBlank { "鲸" },
-                        color = Color.White,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-            }
-        } else {
-            Icon(
-                Icons.Filled.Person,
-                contentDescription = null,
-                tint = if (focused) Aqua else Mist,
-                modifier = Modifier.size(15.dp),
-            )
-            Text("登录", color = Foam, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-        }
-    }
-}
-
-private fun NavGlass(): Color =
-    if (AppTheme.isDark) Color(0x26FFFFFF) else Color(0x14101828)
-
-@Composable
-private fun NavTab(
-    label: String,
-    icon: ImageVector,
+private fun VinylNavItem(
+    song: Song?,
+    playing: Boolean,
     selected: Boolean,
-    playing: Boolean = false,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
-    val shape = RoundedCornerShape(50)
-    val scale by animateFloatAsState(if (focused) 1.045f else 1f, label = "navScale")
-    Row(
+    val pressed by interaction.collectIsPressedAsState()
+    val shape = RoundedCornerShape(19.dp)
+    // 和 CapsuleItem 同一套：默认浅色纯白背景上白色高亮块看不出来，焦点态改成深灰底。
+    val plainLight = !AppTheme.isDark && AppTheme.backgroundPath.isNullOrBlank()
+    val focusFill = if (plainLight) Color(0xFF52575F) else Color(0xCCFFFFFF)
+    val pressedFill = if (plainLight) Color(0xFF3C4047) else Color(0xF5FFFFFF)
+    val selectedFill = if (plainLight) Color(0x14000000) else Color(0x66FFFFFF)
+    val scale by animateFloatAsState(
+        when {
+            pressed -> 0.88f
+            focused -> 1.05f
+            else -> 1f
+        },
+        motionSpec(tween(130)),
+        label = "vinylScale",
+    )
+    val angle = remember { Animatable(0f) }
+    LaunchedEffect(playing) {
+        // 流畅模式：唱片不转了。它只要在播就一直转，等于播放期间每帧都要重绘这一块。
+        if (!playing || AppTheme.reducedMotion) return@LaunchedEffect
+        while (true) {
+            angle.animateTo(
+                targetValue = angle.value + 360f,
+                animationSpec = tween(durationMillis = 6000, easing = LinearEasing),
+            )
+            angle.snapTo(angle.value % 360f)
+        }
+    }
+    Column(
         modifier = modifier
+            .fillMaxWidth()
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
@@ -644,52 +983,180 @@ private fun NavTab(
             .clip(shape)
             .background(
                 when {
-                    focused -> if (AppTheme.isDark) Color(0x33FFFFFF) else Color(0x18101828)
-                    selected -> if (AppTheme.isDark) Color(0x26FFFFFF) else Color(0x14000000)
+                    pressed -> pressedFill
+                    focused -> focusFill
+                    selected -> selectedFill
                     else -> Color.Transparent
                 },
             )
             .border(
                 if (focused) 2.dp else 0.dp,
-                if (focused) {
-                    if (AppTheme.isDark) Color.White else WhaleBlue
-                } else {
-                    Color.Transparent
-                },
+                if (focused) Color.White else Color.Transparent,
                 shape,
             )
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
+            // 同 CapsuleItem：链尾显式 focusable，外部 requestFocus() 才不会静默失败。
+            .focusable(interactionSource = interaction)
+            .padding(vertical = 5.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = when {
-                focused -> Color.White
-                selected -> IceBlue
-                else -> Dim
-            },
-            modifier = Modifier.size(15.dp),
-        )
-        Text(
-            text = label,
-            color = when {
-                selected || focused -> Foam
-                else -> Mist
-            },
-            style = MaterialTheme.typography.labelLarge,
-            fontSize = 13.sp,
-        )
-        if (playing) {
+        Box(
+            Modifier
+                .size(36.dp)
+                .graphicsLayer { rotationZ = angle.value }
+                .clip(CircleShape)
+                .background(
+                    Brush.radialGradient(
+                        listOf(
+                            Color(0xFF34343A),
+                            Color(0xFF0B0B0D),
+                            Color(0xFF1B1B1F),
+                        ),
+                    ),
+                )
+                // 聚焦时黑胶自己再套一圈亮白边：墨色焦点块里它也是深色的，不加这圈容易糊成一团
+                .border(
+                    if (focused) 2.dp else 1.dp,
+                    if (focused) Color.White else Color(0x44FFFFFF),
+                    CircleShape,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            val cover = song?.coverSmall ?: song?.coverLarge
+            if (!cover.isNullOrBlank()) {
+                AsyncImage(
+                    model = cover,
+                    contentDescription = "歌词",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(21.dp)
+                        .clip(CircleShape)
+                        .border(1.dp, Color(0x33FFFFFF), CircleShape),
+                )
+            } else {
+                Box(
+                    Modifier
+                        .size(21.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF26364F)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Filled.PlayCircle,
+                        contentDescription = "歌词",
+                        tint = Foam,
+                        modifier = Modifier.size(13.dp),
+                    )
+                }
+            }
             Box(
                 Modifier
-                    .size(5.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(Aqua),
+                    .size(3.5.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFF050505)),
             )
         }
+    }
+}
+
+@Composable
+private fun CapsuleItem(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    playing: Boolean = false,
+    compact: Boolean = false,
+    avatarUrl: String? = null,
+    onClick: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val pressed by interaction.collectIsPressedAsState()
+    val shape = RoundedCornerShape(17.dp)
+    // 默认浅色皮肤是纯白背景：白色高亮块 + 白色描边在它上面完全看不出来，焦点在哪只能靠字重猜。
+    // 这种场景下聚焦态改成深灰底 + 白字；选了自定义壁纸或用深色皮肤时沿用原来的白色高亮。
+    val plainLight = !AppTheme.isDark && AppTheme.backgroundPath.isNullOrBlank()
+    val focusFill = if (plainLight) Color(0xFF52575F) else Color(0xCCFFFFFF)
+    val pressedFill = if (plainLight) Color(0xFF3C4047) else Color(0xF5FFFFFF)
+    val focusStroke = if (plainLight) Color(0xFF52575F) else Color.White
+    val selectedFill = if (plainLight) Color(0x14000000) else Color(0x66FFFFFF)
+    val contentColor = when {
+        focused -> if (plainLight) Color.White else Color(0xFF0A0A0A)
+        selected -> Color(0xFF0A0A0A)
+        else -> Foam
+    }
+    // 聚焦 = 轻微放大；按下（遥控器 OK / 触摸）= 立刻缩一下再弹回，按下态优先于聚焦态
+    val scale by animateFloatAsState(
+        when {
+            pressed -> 0.88f
+            focused -> 1.05f
+            else -> 1f
+        },
+        motionSpec(tween(130)),
+        label = "capsuleScale",
+    )
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(shape)
+            .background(
+                when {
+                    pressed -> pressedFill
+                    focused -> focusFill
+                    selected -> selectedFill
+                    else -> Color.Transparent
+                },
+            )
+            .border(
+                if (focused) 2.dp else 0.dp,
+                if (focused) focusStroke else Color.Transparent,
+                shape,
+            )
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            // 链尾显式挂一个 focusable：只有 clickable 自带的焦点目标时，外部 requestFocus() 会静默失败。
+            .focusable(interactionSource = interaction)
+            .padding(horizontal = 2.dp, vertical = if (compact) 4.dp else 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            if (avatarUrl != null) {
+                AsyncImage(
+                    model = avatarUrl,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(17.dp).clip(CircleShape).border(1.dp, Color(0x66FFFFFF), CircleShape),
+                )
+            } else {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = contentColor,
+                    modifier = Modifier.size(17.dp),
+                )
+            }
+            if (playing) {
+                Box(
+                    Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(Aqua),
+                )
+            }
+        }
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = label,
+            color = contentColor,
+            fontSize = 10.sp,
+            fontWeight = if (focused || selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -816,6 +1283,9 @@ private fun MiniPlayer(
         }
     }
 }
+
+private fun NavGlass(): Color =
+    if (AppTheme.isDark) Color(0x26FFFFFF) else Color(0x14101828)
 
 @Composable
 private fun MiniControl(icon: ImageVector, description: String, onClick: () -> Unit) {

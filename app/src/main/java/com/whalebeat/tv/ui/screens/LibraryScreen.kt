@@ -1,50 +1,61 @@
 package com.whalebeat.tv.ui.screens
 
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ExitToApp
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -57,26 +68,34 @@ import com.whalebeat.tv.player.PlayerUiState
 import com.whalebeat.tv.ui.AppViewModel
 import com.whalebeat.tv.ui.components.CoverArt
 import com.whalebeat.tv.ui.components.EmptyState
-import com.whalebeat.tv.ui.components.PulsingDots
-import com.whalebeat.tv.ui.components.SongRow
+import com.whalebeat.tv.ui.components.TopFocusAnchor
 import com.whalebeat.tv.ui.components.TvButton
-import com.whalebeat.tv.ui.components.TvCard
 import com.whalebeat.tv.ui.theme.AppTheme
-import com.whalebeat.tv.ui.theme.Aqua
+import com.whalebeat.tv.ui.theme.CardTop
 import com.whalebeat.tv.ui.theme.Dim
 import com.whalebeat.tv.ui.theme.Foam
 import com.whalebeat.tv.ui.theme.Glass
-import com.whalebeat.tv.ui.theme.Gold
 import com.whalebeat.tv.ui.theme.IceBlue
 import com.whalebeat.tv.ui.theme.Line
-import com.whalebeat.tv.ui.theme.Mist
 import com.whalebeat.tv.ui.theme.WhaleBlue
-import kotlinx.coroutines.launch
+import com.whalebeat.tv.ui.theme.motionSpec
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
- * 「我的」页。这一页只留三件事：猜你喜欢、账号、我的歌单，加上正在播放和最近播放。
- * 收藏入口已经去掉（收藏的歌在「我喜欢的音乐」歌单里）。
+ * 「我的」页：一面唱片架。
+ *
+ * 结构只有一层：我的歌单墙（5 列方形封面）。聚焦放大 + 描边 + 阴影，按下有回弹，和主页胶囊、
+ * KTV 点歌键同一套手感。
+ *
+ * 墙里的第一张卡是账号卡：外观和歌单卡一样，封面是用户头像，但整张卡不可聚焦，方向键只会
+ * 选到卡里的「同步」「退出」按钮（未登录时是「扫码登录」）。
+ *
+ * 交互：方向键在卡片间移动，OK 打开歌单；「同步」同时刷新歌单和 VIP。
+ * 猜你喜欢已经挪到日推页的海报墙里，这里不再出现。
  */
+@Suppress("UNUSED_PARAMETER")
 @Composable
 fun LibraryScreen(
     vm: AppViewModel,
@@ -89,543 +108,363 @@ fun LibraryScreen(
     onLogout: () -> Unit,
     onRefreshVip: () -> Unit,
 ) {
-    val history by vm.library.history.collectAsState()
-    val current = playerState.current
-    val listState = rememberLazyListState()
-    val scope = rememberCoroutineScope()
+    val playlists = vm.userPlaylists
+    val loginFocus = remember { FocusRequester() }
+    val gridState = rememberLazyGridState()
 
-    LazyColumn(
-        state = listState,
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 44.dp, end = 44.dp, top = 2.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        item("guess") {
-            GuessCard(
-                songs = vm.guess,
-                note = vm.guessNote,
-                loading = vm.guessLoading,
-                onPlay = onPlay,
-                onRefresh = { vm.loadGuess(force = true) },
-                spinning = playerState.isPlaying &&
-                    vm.guess.firstOrNull()?.hash == current?.hash,
-            )
-        }
+    // 焦点：进页时落到歌单墙上，而且优先回到上次聚焦的那张（从歌单详情返回时不丢位置）。
+    // requestFocus 可能在卡片还没挂上时静默失败（歌单是异步拉的、又叠着进页动画），
+    // 所以拿到焦点之前重试几次。两个 effect：进入这一页时 + 歌单从空变成有数据时。
+    // 从胶囊点进来时不抢焦点——焦点留在胶囊按钮上，用户按方向键自己进歌单墙。
+    val fromNav = vm.enteredFromNav
+    var focusDone by remember { mutableStateOf(false) }
+    var focusedIndex by remember { mutableIntStateOf(-1) }
+    val requesters = remember { mutableStateMapOf<Int, FocusRequester>() }
+    // 几个 effect 可能同时触发抓焦点，加锁串行，避免互相把焦点抢来抢去。
+    val focusLock = remember { Mutex() }
 
-        item("account") {
-            AccountPanel(
-                account = account,
-                onLogin = onLogin,
-                onLogout = onLogout,
-                onRefreshVip = onRefreshVip,
-            )
-        }
-
-        item("myPlaylistsTitle") {
-            Row(
-                Modifier.fillMaxWidth().padding(top = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("我的歌单", color = Foam, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    if (account.loggedIn) "${vm.userPlaylists.size} 张 · 账号同步" else "登录后同步",
-                    color = Dim,
-                    fontSize = 10.sp,
-                )
-                Spacer(Modifier.weight(1f))
-                if (vm.userPlaylistsLoading) {
-                    PulsingDots()
-                } else if (account.loggedIn) {
-                    TvButton(
-                        "重新同步",
-                        { vm.loadUserPlaylists(force = true) },
-                        icon = Icons.Filled.Refresh,
-                        compact = true,
-                    )
-                }
+    suspend fun grabFocus() = focusLock.withLock {
+        if (fromNav || focusDone || !account.loggedIn || playlists.isEmpty()) return@withLock
+        val target = vm.libraryFocusIndex
+        repeat(20) {
+            delay(160)
+            val requester = requesters[target] ?: requesters[0]
+            if (requester != null) runCatching { requester.requestFocus() }
+            delay(80)
+            if (focusedIndex >= 0) {
+                focusDone = true
+                return@withLock
             }
         }
+    }
 
-        item("myPlaylistsRow") {
-            when {
-                !account.loggedIn -> EmptyState(
+    LaunchedEffect(Unit) {
+        focusDone = false
+        focusedIndex = -1
+        if (fromNav) return@LaunchedEffect
+        if (!account.loggedIn) {
+            delay(220)
+            runCatching { loginFocus.requestFocus() }
+        } else {
+            grabFocus()
+        }
+    }
+    // 歌单从空变成有数据、皮肤切换（冷启动时主题从持久化读回来也算）都会整页重组并把焦点清掉，
+    // 这时再抓一次，否则切完皮肤回到本页方向键就失灵了。
+    LaunchedEffect(playlists.size, account.loggedIn, AppTheme.isDark) { grabFocus() }
+
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(5),
+        state = gridState,
+        modifier = Modifier
+            .fillMaxSize()
+            // 深色皮肤 + 自定义背景图时整页压一层暗：否则浅色字直接压在亮色壁纸上看不清。
+            .background(
+                if (AppTheme.isDark && AppTheme.backgroundPath != null) {
+                    Color(0x8C000000)
+                } else {
+                    Color.Transparent
+                },
+            ),
+        contentPadding = PaddingValues(start = 44.dp, end = 44.dp, top = 6.dp, bottom = 30.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        item(span = { GridItemSpan(maxLineSpan) }, key = "topAnchor") { TopFocusAnchor() }
+
+        // 账号卡就是歌单墙的第一张卡：外观和旁边的歌单卡一样，只是整张卡不可聚焦，
+        // 焦点只会落到卡里的「同步」「退出」（未登录时是「扫码登录」）按钮上。
+        item(key = "profile") {
+            ProfileTile(
+                account = account,
+                loading = vm.userPlaylistsLoading,
+                loginFocus = loginFocus,
+                onLogin = onLogin,
+                onLogout = onLogout,
+                onSync = {
+                    vm.loadUserPlaylists(force = true)
+                    onRefreshVip()
+                },
+            )
+        }
+
+        when {
+            !account.loggedIn -> item(span = { GridItemSpan(maxLineSpan) }, key = "guest") {
+                EmptyState(
                     "登录后同步我的歌单",
                     "扫码登录酷狗后，自建歌单和收藏歌单会出现在这里。",
                 )
-
-                vm.userPlaylistsError != null && vm.userPlaylists.isEmpty() -> Column {
-                    EmptyState("歌单同步失败", vm.userPlaylistsError.orEmpty())
-                    TvButton(
-                        "重新同步",
-                        { vm.loadUserPlaylists(force = true) },
-                        icon = Icons.Filled.Refresh,
-                    )
-                }
-
-                vm.userPlaylistsLoading && vm.userPlaylists.isEmpty() -> Row(
-                    Modifier.fillMaxWidth().height(110.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) { PulsingDots() }
-
-                vm.userPlaylists.isEmpty() -> EmptyState(
-                    "还没有同步到歌单",
-                    "如果你在酷狗里有自建或收藏歌单，点「重新同步」试试。",
-                )
-
-                else -> LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    contentPadding = PaddingValues(bottom = 4.dp),
-                ) {
-                    itemsIndexed(vm.userPlaylists, key = { _, item -> "my-" + item.id }) { _, playlist ->
-                        MyPlaylistCard(playlist = playlist, onClick = { onOpenPlaylist(playlist) })
-                    }
-                }
             }
-        }
 
-        if (current != null) {
-            item("now") {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(Glass)
-                        .border(1.dp, Line, RoundedCornerShape(18.dp))
-                        .padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    CoverArt(
-                        url = current.coverSmall,
-                        title = current.title,
-                        modifier = Modifier.size(58.dp).clip(RoundedCornerShape(12.dp)),
-                        shape = RoundedCornerShape(12.dp),
-                        showWatermark = false,
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("正在播放", color = Aqua, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-                        Text(
-                            current.title,
-                            color = Foam,
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+            vm.userPlaylistsError != null && playlists.isEmpty() ->
+                item(span = { GridItemSpan(maxLineSpan) }, key = "error") {
+                    Column(
+                        Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        EmptyState("歌单同步失败", vm.userPlaylistsError.orEmpty())
+                        TvButton(
+                            "重新同步",
+                            { vm.loadUserPlaylists(force = true) },
+                            icon = Icons.Filled.Refresh,
                         )
-                        Text(current.artist, color = Dim, fontSize = 11.sp, maxLines = 1)
                     }
-                    TvButton("打开播放器", onOpenPlayer, icon = Icons.Filled.PlayArrow, compact = true)
                 }
+
+            vm.userPlaylistsLoading && playlists.isEmpty() ->
+                items(10, key = { "skeleton-$it" }) { PlaylistSkeleton() }
+
+            playlists.isEmpty() -> item(span = { GridItemSpan(maxLineSpan) }, key = "empty") {
+                EmptyState(
+                    "还没有同步到歌单",
+                    "如果你在酷狗里有自建或收藏歌单，点第一张卡片里的「同步」试试。",
+                )
+            }
+
+            else -> itemsIndexed(playlists, key = { _, item -> "pl-${item.id}" }) { index, playlist ->
+                val requester = remember { FocusRequester() }
+                SideEffect { requesters[index] = requester }
+                PlaylistTile(
+                    playlist = playlist,
+                    onClick = { onOpenPlaylist(playlist) },
+                    onFocused = {
+                        focusedIndex = index
+                        vm.libraryFocusIndex = index
+                    },
+                    onBlurred = {
+                        focusedIndex = -1
+                        focusDone = false
+                    },
+                    modifier = Modifier.focusRequester(requester),
+                )
             }
         }
+    }
+}
 
-        item("historyTitle") {
-            Row(
-                Modifier.fillMaxWidth().padding(top = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("最近播放", color = Foam, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.width(8.dp))
-                Text("${history.size} 首", color = Dim, fontSize = 10.sp)
-                Spacer(Modifier.weight(1f))
-                if (history.isNotEmpty()) {
+/**
+ * 账号卡：歌单墙里的第一张卡，外观和歌单卡一致（方形封面 + 下方标题区），封面是用户头像。
+ * 标题区固定写「我的歌单」，下面一行是「同步」「退出」按钮（未登录时是「扫码登录」）。
+ *
+ * 整张卡不可聚焦——没有 clickable / focusable，方向键永远选不中它，只能选卡里的按钮。
+ */
+@Composable
+private fun ProfileTile(
+    account: AccountState,
+    loading: Boolean,
+    loginFocus: FocusRequester,
+    onLogin: () -> Unit,
+    onLogout: () -> Unit,
+    onSync: () -> Unit,
+) {
+    val shape = RoundedCornerShape(18.dp)
+    Column(
+        Modifier
+            .clip(shape)
+            .background(if (AppTheme.isDark) Color(0xE014171C) else CardTop)
+            .border(1.dp, Line, shape),
+    ) {
+        Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
+            if (account.loggedIn && !account.avatarUrl.isNullOrBlank()) {
+                AsyncImage(
+                    model = account.avatarUrl,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)),
+                )
+            } else {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(Brush.linearGradient(listOf(Glass, Color(0x0AFFFFFF)))),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Filled.Person,
+                        contentDescription = null,
+                        tint = IceBlue,
+                        modifier = Modifier.size(64.dp),
+                    )
+                }
+            }
+
+        }
+
+        // 标题区：固定写「我的歌单」，下面一行是「同步」「退出」（未登录时是「扫码登录」）。
+        // 用 heightIn 而不是固定 68dp：按钮实际高度由 TvButton 决定，万一比预估高一点也不会被裁掉。
+        Column(
+            Modifier
+                .heightIn(min = 68.dp)
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+        ) {
+            Text(
+                text = "我的歌单",
+                color = Foam,
+                fontSize = 13.sp,
+                lineHeight = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(3.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (account.loggedIn) {
                     TvButton(
-                        "清空",
-                        { vm.library.clearHistory() },
+                        text = if (loading) "同步中" else "同步",
+                        onClick = onSync,
+                        icon = if (loading) null else Icons.Filled.Refresh,
                         compact = true,
                     )
+                    TvButton("退出", onLogout, icon = Icons.Filled.ExitToApp, compact = true)
+                } else {
+                    TvButton(
+                        text = "扫码登录",
+                        onClick = onLogin,
+                        icon = Icons.Filled.Person,
+                        primary = true,
+                        compact = true,
+                        modifier = Modifier.focusRequester(loginFocus),
+                    )
                 }
             }
         }
+    }
+}
 
-        if (history.isEmpty()) {
-            item("historyEmpty") {
-                EmptyState(
-                    "还没有听完一首歌",
-                    "去「推荐」或「搜索」挑一首开始播放。",
-                )
+/** 歌单卡片：方形封面 + 歌单名 + 创建者。聚焦放大提亮，按下回弹。 */
+@Composable
+private fun PlaylistTile(
+    playlist: Playlist,
+    onClick: () -> Unit,
+    onFocused: () -> Unit,
+    onBlurred: () -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        when {
+            pressed -> 0.96f
+            focused -> 1.05f
+            else -> 1f
+        },
+        motionSpec(tween(150)),
+        label = "tileScale",
+    )
+    val borderColor by animateColorAsState(
+        when {
+            focused && AppTheme.isDark -> Color.White
+            focused -> WhaleBlue
+            else -> Line
+        },
+        motionSpec(tween(150)),
+        label = "tileBorder",
+    )
+    val shape = RoundedCornerShape(18.dp)
+    Column(
+        Modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
             }
-        } else {
-            itemsIndexed(history, key = { _, song -> "his" + song.hash + song.id }) { index, song ->
-                SongRow(
-                    index = index,
-                    song = song,
-                    isCurrent = current?.hash == song.hash,
-                    onClick = { onPlay(song, history, index) },
-                    showAlbum = false,
-                )
-            }
-        }
-
-        item("footer") {
-            Row(
-                Modifier.fillMaxWidth().padding(top = 2.dp),
-                horizontalArrangement = Arrangement.Center,
+            .clip(shape)
+            .background(if (AppTheme.isDark) Color(0xE014171C) else CardTop)
+            .border(if (focused) 3.dp else 1.dp, borderColor, shape)
+            // 这张卡片上有两个焦点目标：clickable 自带一个，链尾再显式挂一个 focusable。
+            // 实测只留 clickable 的目标时，从左侧胶囊切回本页 requestFocus 会静默失败。
+            // onFocusChanged / focusRequester 挂载时只向「链的后续节点」找焦点目标，
+            // 所以每个 onFocusChanged 都要紧挨在它要监听的那个目标之前。
+            .onFocusChanged { if (it.isFocused) onFocused() else onBlurred() }
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .onFocusChanged { if (it.isFocused) onFocused() else onBlurred() }
+            .then(modifier)
+            .focusable(interactionSource = interaction),
+    ) {
+        Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
+            CoverArt(
+                url = playlist.coverLarge,
+                title = playlist.title,
+                modifier = Modifier.fillMaxSize(),
+                shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
+            )
+            Box(
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(8.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color(0x99040A18))
+                    .padding(horizontal = 7.dp, vertical = 3.dp),
             ) {
-                TvButton(
-                    text = "回到顶部",
-                    onClick = { scope.launch { listState.animateScrollToItem(0) } },
-                    compact = true,
-                )
-            }
-        }
-    }
-}
-
-/**
- * 顶部卡片：猜你喜欢。数据来自酷狗私人 FM（`/v2/personal_recommend`，就是手机
- * 端那个"猜你喜欢"），一次回 5 首，卡片只主推第一首。
- *
- * 高度压到原来的一半：左边 96dp 圆形黑胶，右边歌名/歌手/推荐理由，按钮竖排在
- * 最右侧——卡片整体 120dp 左右，不再占掉近三分之一屏。唱片在"这一首正在播"
- * 的时候会转，切歌或暂停就停在当前角度。
- */
-@Composable
-private fun GuessCard(
-    songs: List<Song>,
-    note: String,
-    loading: Boolean,
-    onPlay: (Song, List<Song>, Int) -> Unit,
-    onRefresh: () -> Unit,
-    spinning: Boolean,
-) {
-    val song = songs.firstOrNull()
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
-            .background(
-                Brush.horizontalGradient(
-                    listOf(
-                        if (AppTheme.isDark) Color(0x1FFFFFFF) else Color(0x0F000000),
-                        Color.Transparent,
-                    ),
-                ),
-            )
-            .padding(horizontal = 18.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        VinylDisc(
-            url = song?.coverLarge ?: song?.coverSmall,
-            title = song?.title.orEmpty(),
-            size = 96.dp,
-            spinning = spinning,
-        )
-        Spacer(Modifier.width(18.dp))
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "猜你喜欢",
-                    color = Foam,
-                    fontSize = 19.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.3).sp,
-                )
-                Spacer(Modifier.width(8.dp))
-                Box(
-                    Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(if (AppTheme.isDark) Color(0x1FFFFFFF) else Color(0x0F000000))
-                        .padding(horizontal = 5.dp, vertical = 1.dp),
-                ) {
-                    Text(
-                        "PERSONAL FM",
-                        color = Dim,
-                        fontSize = 7.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.8.sp,
-                    )
-                }
-            }
-            Spacer(Modifier.height(5.dp))
-            when {
-                loading && song == null -> PulsingDots()
-
-                song == null -> Text(
-                    "暂时没猜到，点「换一批」再试一次。",
-                    color = Dim,
-                    fontSize = 11.sp,
-                )
-
-                else -> {
-                    Text(
-                        song.title,
-                        color = Foam,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(1.dp))
-                    Text(
-                        song.artist,
-                        color = Mist,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(3.dp))
-                    Text(
-                        // 末尾报一下这一批有多少首——点「播放」是整批进队列，
-                        // 和日推一样 30 首，不再只有 5 首就到底。
-                        "${note.ifBlank { "根据你的听歌口味推荐" }} · ${songs.size} 首",
-                        color = Dim,
-                        fontSize = 9.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
-        if (song != null) {
-            Spacer(Modifier.width(16.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TvButton(
-                    text = "播放",
-                    onClick = { onPlay(song, songs, 0) },
-                    icon = Icons.Filled.PlayArrow,
-                    primary = true,
-                    compact = true,
-                )
-                Spacer(Modifier.width(8.dp))
-                TvButton(
-                    text = "换一批",
-                    onClick = onRefresh,
-                    icon = Icons.Filled.Refresh,
-                    compact = true,
-                )
-            }
-        }
-    }
-}
-
-/**
- * 圆形黑胶：封面裁成圆，叠两圈唱纹和一个轴心孔。
- * `spinning` 时匀速转，第一次转满一圈就把角度归零，避免长时间播放后
- * float 越滚越大。
- */
-@Composable
-private fun VinylDisc(
-    url: String?,
-    title: String,
-    size: androidx.compose.ui.unit.Dp,
-    spinning: Boolean,
-) {
-    val angle = remember { Animatable(0f) }
-    LaunchedEffect(spinning) {
-        if (!spinning) return@LaunchedEffect
-        while (true) {
-            angle.animateTo(
-                targetValue = angle.value + 360f,
-                animationSpec = tween(durationMillis = 12000, easing = LinearEasing),
-            )
-            angle.snapTo(angle.value % 360f)
-        }
-    }
-    Box(
-        Modifier
-            .size(size)
-            .graphicsLayer { rotationZ = angle.value }
-            .clip(CircleShape),
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(
-            Modifier
-                .fillMaxSize()
-                .clip(CircleShape)
-                .background(Color(0xFF0A0A0C)),
-        )
-        CoverArt(
-            url = url,
-            title = title,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(size * 0.085f)
-                .clip(CircleShape),
-            shape = CircleShape,
-            showWatermark = false,
-        )
-        Canvas(Modifier.fillMaxSize()) {
-            val r = this.size.minDimension / 2f
-            drawCircle(
-                color = Color(0x1FFFFFFF),
-                radius = r * 0.975f,
-                style = Stroke(width = r * 0.014f),
-            )
-            drawCircle(
-                color = Color(0x14FFFFFF),
-                radius = r * 0.60f,
-                style = Stroke(width = r * 0.010f),
-            )
-            drawCircle(
-                color = Color(0x0DFFFFFF),
-                radius = r * 0.55f,
-                style = Stroke(width = r * 0.008f),
-            )
-        }
-        Box(
-            Modifier
-                .size(size * 0.085f)
-                .clip(CircleShape)
-                .background(Color(0xFF0A0A0C))
-                .border(1.dp, Color(0x33FFFFFF), CircleShape),
-        )
-    }
-}
-
-@Composable
-private fun MyPlaylistCard(playlist: Playlist, onClick: () -> Unit) {
-    TvCard(
-        onClick = onClick,
-        modifier = Modifier.width(152.dp).height(188.dp),
-        shape = RoundedCornerShape(18.dp),
-    ) {
-        Column(Modifier.fillMaxSize()) {
-            Box(Modifier.fillMaxWidth().height(118.dp)) {
-                CoverArt(
-                    url = playlist.coverLarge,
-                    title = playlist.title,
-                    modifier = Modifier.fillMaxSize(),
-                    shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
-                )
-                Box(
-                    Modifier
-                        .align(Alignment.TopStart)
-                        .padding(8.dp)
-                        .clip(RoundedCornerShape(5.dp))
-                        .background(Color(0xB3050A16))
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                ) {
-                    Text(
-                        "我的",
-                        color = IceBlue,
-                        fontSize = 8.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-            }
-            Column(Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
-                Text(
-                    playlist.title,
-                    color = Foam,
-                    fontSize = 12.sp,
-                    lineHeight = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
                 Text(
                     "${playlist.songCount} 首",
-                    color = Dim,
+                    color = Color.White.copy(alpha = 0.86f),
                     fontSize = 9.sp,
                 )
             }
         }
+        Column(
+            Modifier
+                .height(68.dp)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+        ) {
+            Text(
+                playlist.title,
+                color = if (focused && AppTheme.isDark) Color.White else Foam,
+                fontSize = 13.sp,
+                lineHeight = 17.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                playlist.creator,
+                color = Dim,
+                fontSize = 10.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
 @Composable
-private fun AccountPanel(
-    account: AccountState,
-    onLogin: () -> Unit,
-    onLogout: () -> Unit,
-    onRefreshVip: () -> Unit,
-) {
-    Row(
+private fun PlaylistSkeleton() {
+    Column(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
-            .background(Glass)
-            .border(1.dp, Line, RoundedCornerShape(18.dp))
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .background(if (AppTheme.isDark) Color(0x990F1216) else Glass),
     ) {
-        if (account.loggedIn && !account.avatarUrl.isNullOrBlank()) {
-            AsyncImage(
-                model = account.avatarUrl,
-                contentDescription = null,
-                modifier = Modifier.size(52.dp).clip(CircleShape),
-            )
-        } else {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .background(if (AppTheme.isDark) Color(0x14FFFFFF) else Color(0x0A101828)),
+        )
+        Column(
+            Modifier
+                .height(68.dp)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+        ) {
             Box(
                 Modifier
-                    .size(52.dp)
-                    .clip(CircleShape)
-                    .background(
-                        if (account.loggedIn) {
-                            Brush.linearGradient(listOf(WhaleBlue, WhaleBlue))
-                        } else {
-                            Brush.linearGradient(listOf(Glass, Color(0x0AFFFFFF)))
-                        },
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    Icons.Filled.Person,
-                    contentDescription = null,
-                    tint = if (account.loggedIn) {
-                        if (AppTheme.isDark) Color.Black else Color.White
-                    } else {
-                        IceBlue
-                    },
-                    modifier = Modifier.size(23.dp),
-                )
-            }
-        }
-        Spacer(Modifier.width(13.dp))
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    if (account.loggedIn) account.nickname.ifBlank { "酷狗用户 ${account.userId}" } else "登录酷狗账号",
-                    color = Foam,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-                if (account.loggedIn) {
-                    Spacer(Modifier.width(8.dp))
-                    Box(
-                        Modifier
-                            .clip(RoundedCornerShape(5.dp))
-                            .background(
-                                if (account.conceptVip) Gold.copy(alpha = 0.16f) else Color(0x14000000),
-                            )
-                            .border(
-                                1.dp,
-                                if (account.conceptVip) Gold.copy(alpha = 0.5f) else Line,
-                                RoundedCornerShape(5.dp),
-                            )
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                    ) {
-                        Text(
-                            account.vipLabel.ifBlank { "已登录" },
-                            color = if (account.conceptVip) Gold else IceBlue,
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                }
-            }
-            Spacer(Modifier.height(2.dp))
-            Text(
-                if (account.loggedIn) {
-                    if (account.conceptVip) "概念版 VIP 已同步 · 会员歌曲可在线播放"
-                    else "已登录 · 可在酷狗概念版开通 VIP 后自动同步"
-                } else {
-                    "扫码登录后同步概念版 VIP，在线播放会员歌曲与高品质音源"
-                },
-                color = Dim,
-                fontSize = 10.sp,
-                lineHeight = 14.sp,
+                    .fillMaxWidth(0.72f)
+                    .height(10.dp)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(if (AppTheme.isDark) Color(0x1FFFFFFF) else Color(0x14101828)),
             )
-        }
-        Spacer(Modifier.width(10.dp))
-        if (account.loggedIn) {
-            TvButton("同步VIP", onRefreshVip, icon = Icons.Filled.Refresh, compact = true)
-            Spacer(Modifier.width(8.dp))
-            TvButton("退出登录", onLogout, icon = Icons.Filled.ExitToApp, compact = true)
-        } else {
-            TvButton("扫码登录", onLogin, icon = Icons.Filled.Person, primary = true, compact = true)
+            Spacer(Modifier.height(7.dp))
+            Box(
+                Modifier
+                    .fillMaxWidth(0.42f)
+                    .height(8.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(if (AppTheme.isDark) Color(0x14FFFFFF) else Color(0x0F101828)),
+            )
         }
     }
 }

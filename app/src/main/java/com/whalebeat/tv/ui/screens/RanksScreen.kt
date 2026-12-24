@@ -1,5 +1,6 @@
 package com.whalebeat.tv.ui.screens
 
+import com.whalebeat.tv.ui.components.TopFocusAnchor
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -57,6 +58,8 @@ fun RanksScreen(
 ) {
     val firstFocus = remember { FocusRequester() }
     LaunchedEffect(vm.ranks.size) {
+        // 从胶囊点进来时焦点留在胶囊按钮上，不往列表里跳。
+        if (vm.enteredFromNav) return@LaunchedEffect
         if (vm.ranks.isNotEmpty()) {
             kotlinx.coroutines.delay(180)
             runCatching { firstFocus.requestFocus() }
@@ -71,27 +74,7 @@ fun RanksScreen(
         horizontalArrangement = Arrangement.spacedBy(15.dp),
         verticalArrangement = Arrangement.spacedBy(17.dp),
     ) {
-        item(span = { GridItemSpan(maxLineSpan) }, key = "header") {
-            Row(
-                Modifier.fillMaxWidth().padding(bottom = 2.dp),
-                verticalAlignment = Alignment.Bottom,
-            ) {
-                SectionHeader(
-                    title = "潮汐榜单",
-                    subtitle = "酷狗实时榜单，看看此刻大家在听什么",
-                    modifier = Modifier.weight(1f),
-                )
-                if (vm.ranksLoading) PulsingDots(Modifier.padding(bottom = 6.dp))
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    "共 ${vm.ranks.size} 个榜单",
-                    color = Dim,
-                    fontSize = 11.sp,
-                    modifier = Modifier.padding(bottom = 8.dp),
-                )
-            }
-        }
-
+        item(span = { GridItemSpan(maxLineSpan) }, key = "topAnchor") { TopFocusAnchor() }
         if (vm.ranksError != null && vm.ranks.isEmpty()) {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Column(Modifier.fillMaxWidth()) {

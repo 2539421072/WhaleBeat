@@ -1,19 +1,27 @@
 package com.whalebeat.tv
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.lifecycleScope
 import com.whalebeat.tv.api.ApiServer
 import com.whalebeat.tv.data.KuGouClient
 import com.whalebeat.tv.player.MvPlayerController
 import com.whalebeat.tv.player.PlayerManager
 import com.whalebeat.tv.ui.WhaleBeatApp
 import com.whalebeat.tv.ui.theme.WhaleBeatTheme
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
@@ -26,6 +34,8 @@ class MainActivity : ComponentActivity() {
     private var mvPlayer: MvPlayerController? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // 尽早装上：崩溃日志要能抓到 setContent 之后的一切问题。
+        CrashLogger.install(applicationContext)
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         WindowInsetsControllerCompat(window, window.decorView).apply {
@@ -45,6 +55,9 @@ class MainActivity : ComponentActivity() {
         com.whalebeat.tv.ui.theme.AppTheme.apiEnabled = settings.getBoolean("api_enabled", true)
         com.whalebeat.tv.ui.theme.AppTheme.mvKtvFirst = settings.getBoolean("mv_ktv_first", false)
         com.whalebeat.tv.ui.theme.AppTheme.lyricOffsetMs = settings.getLong("ktv_lyric_offset", 0L)
+        com.whalebeat.tv.ui.theme.AppTheme.ktvLyricScale = settings.getFloat("ktv_lyric_scale", 1f)
+        com.whalebeat.tv.ui.theme.AppTheme.backgroundPath =
+            settings.getString("custom_bg", null)?.takeIf { java.io.File(it).exists() }
 
         // Bind first, listen only if the switch is on: the socket is what costs
         // resources, not the wiring.
@@ -125,5 +138,41 @@ class MainActivity : ComponentActivity() {
             playerManager.release()
         }
         super.onDestroy()
+    }
+
+    private var pendingAfterPermission: (() -> Unit)? = null
+    private var permissionWait: Job? = null
+
+    private val notificationPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { finishAfterPermission() }
+
+    private fun finishAfterPermission() {
+        val action = pendingAfterPermission ?: return
+        pendingAfterPermission = null
+        permissionWait?.cancel()
+        permissionWait = null
+        action()
+    }
+
+    /**
+     * 需要通知权限（Android 13+）时先弹系统授权框，用户选完再执行 [action]。
+     *
+     * 之前是「先请求权限、紧接着就退到桌面」，授权框还没来得及显示就被一起带走，
+     * 结果通知权限永远是拒绝的。现在等授权框返回；系统不弹框或 6 秒内没结果也照常执行，
+     * 绝不把「后台播放」卡住。
+     */
+    fun withNotificationPermission(action: () -> Unit) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        ) {
+            action()
+            return
+        }
+        pendingAfterPermission = action
+        permissionWait = lifecycleScope.launch {
+            delay(6_000)
+            finishAfterPermission()
+        }
+        runCatching { notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS) }
     }
 }

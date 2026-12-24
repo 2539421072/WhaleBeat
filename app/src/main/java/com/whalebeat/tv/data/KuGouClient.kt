@@ -2,6 +2,7 @@ package com.whalebeat.tv.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -33,6 +34,50 @@ class KuGouClient(context: Context) {
 
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences("whale_device", Context.MODE_PRIVATE)
+
+    /** 设置页写的偏好（音质档位等），和 MainActivity / SettingsScreen 用同一个文件。 */
+    private val settingsPrefs: SharedPreferences =
+        context.applicationContext.getSharedPreferences("whale_settings", Context.MODE_PRIVATE)
+
+    /**
+     * 当前音质档位对应的 quality 参数链，从高到低；拿不到地址就顺着链往下降。
+     * 每次解析播放地址时读一次设置，改完档位下一首就生效。
+     */
+    private fun qualityCandidates(): List<String> =
+        AudioQuality.fromKey(settingsPrefs.getString("audio_quality", null)).candidates
+
+    /**
+     * 档位允许的最高码率（kbps）。只有「320」「128」两档有硬上限；
+     * 无损 / Hi-Res / 最高优先不设上限（本来就是要高码率）。
+     * 用来判断无 quality 参数的兜底接口是不是「给高了」。
+     */
+    private fun qualityCeilingKbps(): Int =
+        when (AudioQuality.fromKey(settingsPrefs.getString("audio_quality", null))) {
+            AudioQuality.Q128 -> 128
+            AudioQuality.Q320 -> 320
+            else -> Int.MAX_VALUE
+        }
+
+    /**
+     * 这次返回的地址是否真的达到了该档位应有的水平。
+     *
+     * 酷狗对不认识的 quality 不会报错，而是「假装成功」：要蝰蛇超清也给你一个 128kbps 的 mp3。
+     * 不自己核对格式和码率的话，选「最高优先」会静默变成最低档。
+     * 返回 false 就继续往下降一档；所有档位都不达标时用最后一个能播的地址兜底。
+     */
+    private fun qualitySatisfied(quality: String, json: JSONObject, url: String): Boolean {
+        val bitrate = json.int("bitRate")
+        val tag = (json.text("extName") + " " + url.substringBefore('?').substringAfterLast('.', "")).lowercase()
+        val lossless = listOf("flac", "ape", "wav", "aiff", "ogg").any { tag.contains(it) }
+        return when (quality) {
+            "128" -> true
+            "320" -> bitrate >= 256_000 || lossless
+            "flac", "high" -> lossless
+            "hires" -> lossless && bitrate >= 900_000
+            "viper_clear", "viper_atmos", "viper_tape" -> bitrate >= 2_000_000
+            else -> true
+        }
+    }
 
     private val guid: String = prefs.getString("guid", null) ?: UUID.randomUUID().toString().also {
         prefs.edit().putString("guid", it).apply()
@@ -1044,6 +1089,8 @@ class KuGouClient(context: Context) {
      * free / ad-supported tracks. Paid tracks then fall back to the signed tracker.
      */
     suspend fun resolvePlayback(song: Song): PlaybackInfo {
+        val quality = AudioQuality.fromKey(settingsPrefs.getString("audio_quality", null))
+        Log.d(TAG, "resolvePlayback ${song.title} quality=${quality.key} chain=${quality.candidates}")
         // Logged-in accounts (including concept VIP) use the authenticated
         // user_verify -> authorization -> tracker flow first.
         if (userToken.isNotBlank()) {
@@ -1070,7 +1117,7 @@ class KuGouClient(context: Context) {
             val json = executeRaw(request)
             val playUrl = extractUrl(json)
             if (playUrl.isNotBlank()) {
-                return PlaybackInfo(
+                val mobile = PlaybackInfo(
                     url = playUrl,
                     durationMs = json.long("timeLength").takeIf { it > 0 } ?: song.durationMs,
                     bitrate = normalizeBitrate(json.int("bitRate"), 128),
@@ -1079,6 +1126,15 @@ class KuGouClient(context: Context) {
                     lyricTitle = json.text("songName").ifBlank { song.title },
                     lyricArtist = json.text("author_name").ifBlank { song.artist },
                 )
+                Log.d(TAG, "mobile hit ${mobile.format} ${mobile.bitrate}kbps (ceiling=${qualityCeilingKbps()})")
+                // 这个接口没有 quality 参数：档位设得比它给的低（比如设 128 却拿到无损）时，
+                // 先按档位走一次 v5；v5 也拿不到就退回这个地址，优先保证能播。
+                if (mobile.bitrate > qualityCeilingKbps()) {
+                    val byQuality = runCatching { resolvePlaybackV5(song) }.getOrNull()
+                    if (byQuality != null) return byQuality
+                    Log.d(TAG, "v5 by quality missed, fall back to mobile url")
+                }
+                return mobile
             }
             mobileError = json.text("error").ifBlank { "该歌曲暂无可用的播放地址" }
         } catch (e: KuGouApiException) {
@@ -1100,48 +1156,71 @@ class KuGouClient(context: Context) {
 
     private suspend fun resolvePlaybackV5(song: Song): PlaybackInfo {
         val key = md5("${song.hash}$SIGN_KEY_AUTH$APP_ID$mid${userId.coerceAtLeast(0)}")
-        val params = linkedMapOf(
-            "album_id" to song.albumId.toString(),
-            "area_code" to "1",
-            "hash" to song.hash.lowercase(),
-            "ssa_flag" to "is_fromtrack",
-            "version" to "11430",
-            "page_id" to "967177915",
-            "quality" to "128",
-            "album_audio_id" to song.albumAudioId.toString(),
-            "behavior" to "play",
-            "pid" to "411",
-            "cmd" to "26",
-            "pidversion" to "3001",
-            "IsFreePart" to "0",
-            "ppage_id" to "356753938,823673182,967485191",
-            "cdnBackup" to "1",
-            "module" to "",
-            "clientver" to "11430",
-            "key" to key,
-        )
-        val json = get(
-            "/v5/url",
-            params,
-            router = "trackercdn.kugou.com",
-        )
-        val url = extractUrl(json)
-        if (url.isBlank()) {
-            val code = json.int("errcode")
-            if (code == 20028 || json.text("error").contains("验证")) {
-                throw KuGouApiException("酷狗要求设备验证", code, verification = true)
+        // 按音质档位从高到低试，拿不到地址（或请求直接失败）就自动降一档。
+        var lastJson: JSONObject? = null
+        var fallback: PlaybackInfo? = null
+        for (quality in qualityCandidates()) {
+            val params = linkedMapOf(
+                "album_id" to song.albumId.toString(),
+                "area_code" to "1",
+                "hash" to song.hash.lowercase(),
+                "ssa_flag" to "is_fromtrack",
+                "version" to "11430",
+                "page_id" to "967177915",
+                "quality" to quality,
+                "album_audio_id" to song.albumAudioId.toString(),
+                "behavior" to "play",
+                "pid" to "411",
+                "cmd" to "26",
+                "pidversion" to "3001",
+                "IsFreePart" to "0",
+                "ppage_id" to "356753938,823673182,967485191",
+                "cdnBackup" to "1",
+                "module" to "",
+                "clientver" to "11430",
+                "key" to key,
+            )
+            val json = runCatching {
+                get(
+                    "/v5/url",
+                    params,
+                    router = "trackercdn.kugou.com",
+                )
+            }.getOrNull()
+            if (json == null) {
+                Log.d(TAG, "v5 quality=$quality -> request failed")
+                continue
             }
-            throw PlaybackUnavailableException(json.text("error").ifBlank { "没有可用的音频地址" })
+            val url = extractUrl(json)
+            if (url.isBlank()) {
+                Log.d(TAG, "v5 quality=$quality -> miss (errcode=${json.int("errcode")})")
+                lastJson = json
+                continue
+            }
+            val info = PlaybackInfo(
+                url = url,
+                durationMs = json.long("timeLength", "timelength").takeIf { it > 0 } ?: song.durationMs,
+                bitrate = normalizeBitrate(json.int("bitRate"), quality.toIntOrNull() ?: 128),
+                format = json.text("extName").ifBlank { "mp3" },
+                coverUrl = song.coverUrl,
+                lyricTitle = song.title,
+                lyricArtist = song.artist,
+            )
+            if (qualitySatisfied(quality, json, url)) {
+                Log.d(TAG, "v5 quality=$quality -> hit ${info.format} ${info.bitrate}kbps")
+                return info
+            }
+            Log.d(TAG, "v5 quality=$quality -> below level (${info.format} ${info.bitrate}kbps), downgrade")
+            if (fallback == null) fallback = info
         }
-        return PlaybackInfo(
-            url = url,
-            durationMs = json.long("timeLength", "timelength").takeIf { it > 0 } ?: song.durationMs,
-            bitrate = normalizeBitrate(json.int("bitRate"), 128),
-            format = "mp3",
-            coverUrl = song.coverUrl,
-            lyricTitle = song.title,
-            lyricArtist = song.artist,
-        )
+        // 所有档位都没达标：退回第一个能播的地址，优先保证有声音。
+        if (fallback != null) return fallback
+        val failed = lastJson ?: throw PlaybackUnavailableException("没有可用的音频地址")
+        val code = failed.int("errcode")
+        if (code == 20028 || failed.text("error").contains("验证")) {
+            throw KuGouApiException("酷狗要求设备验证", code, verification = true)
+        }
+        throw PlaybackUnavailableException(failed.text("error").ifBlank { "没有可用的音频地址" })
     }
 
     private fun cleanTrackTitle(value: String): String =
@@ -1216,50 +1295,197 @@ class KuGouClient(context: Context) {
                     .get().build(),
             )
             val candidates = search.optJSONArray("candidates") ?: return@runCatching emptyList()
-            var best: JSONObject? = null
-            var bestScore = Int.MAX_VALUE
+            // 挑歌词不能只看时长：酷狗上同一首歌躺着一堆翻唱 / Live / 伴奏版，
+            // 标题、时长都跟原曲对得上，时间轴却能差出半分钟——字幕「跑调」跑成
+            // 这样就废了。先按「标题像不像 + 歌手对不对 + 时长差多少」排名，
+            // 下载后再拿「最后一句落在第几秒」验一遍，不像的就换下一个。
+            val wantTitle = lyricKey(song.title)
+            val wantArtist = lyricKey(song.artist)
+            val ranked = ArrayList<Pair<Int, JSONObject>>()
             for (i in 0 until candidates.length()) {
                 val c = candidates.optJSONObject(i) ?: continue
-                val title = c.text("song")
+                val title = lyricKey(c.text("song"))
+                val singer = lyricKey(c.text("singer"))
+                var score = when {
+                    wantTitle.isEmpty() -> 0
+                    title == wantTitle -> 0
+                    title.contains(wantTitle) || wantTitle.contains(title) -> 40
+                    else -> 200
+                }
+                if (wantArtist.isNotEmpty() && singer.isNotEmpty() &&
+                    !singer.contains(wantArtist) && !wantArtist.contains(singer)
+                ) score += 120
                 val duration = c.long("duration")
-                var score = 100
-                if (title.contains(song.title, ignoreCase = true) ||
-                    song.title.contains(title, ignoreCase = true)
-                ) score = 0
                 if (song.durationMs > 0 && duration > 0) {
-                    val diff = abs(duration - song.durationMs)
-                    score += (diff / 1000).toInt()
+                    score += (abs(duration - song.durationMs) / 1000).toInt()
                 }
-                if (score < bestScore) {
-                    bestScore = score
-                    best = c
-                }
+                ranked += score to c
             }
-            val chosen = best ?: return@runCatching emptyList()
-            val id = chosen.text("id")
-            val accessKey = chosen.text("accesskey")
-            if (id.isBlank() || accessKey.isBlank()) return@runCatching emptyList()
-            val downloadUrl = HttpUrl.Builder()
-                .scheme("https")
-                .host("lyrics.kugou.com")
-                .addPathSegment("download")
-                .addQueryParameter("ver", "1")
-                .addQueryParameter("client", "pc")
-                .addQueryParameter("id", id)
-                .addQueryParameter("accesskey", accessKey)
-                .addQueryParameter("fmt", "lrc")
-                .addQueryParameter("charset", "utf8")
-                .build()
-            val download = executeRaw(
-                Request.Builder().url(downloadUrl)
+            ranked.sortBy { it.first }
+            // 候选里同一首歌可能有好几份：有的完整、有的少一两句，有的干脆是别的
+            // 版本。都下下来（最多 4 份）比一比，优先要「最后一句落在歌尾」且行数
+            // 最多的那份——少一句就会整段错位，比时间轴歪半秒还难忍。
+            var best: List<LyricLine> = emptyList()
+            var bestValid = false
+            for ((_, chosen) in ranked.take(4)) {
+                val id = chosen.text("id")
+                val accessKey = chosen.text("accesskey")
+                if (id.isBlank() || accessKey.isBlank()) continue
+                val lines = downloadLyric(id, accessKey, song) ?: continue
+                if (lines.isEmpty()) continue
+                val last = lines.last().timeMs
+                val valid = song.durationMs <= 0 || (last in
+                    (song.durationMs - 90_000)..(song.durationMs + 8_000))
+                // 逐字的 KRC 优先：句内高亮要跟着唱，只有它给得出每个字的起止时间。
+                val wordByWord = lines.any { it.chars.isNotEmpty() }
+                val bestWordByWord = best.any { it.chars.isNotEmpty() }
+                val better = when {
+                    valid != bestValid -> valid
+                    wordByWord != bestWordByWord -> wordByWord
+                    else -> lines.size > best.size
+                }
+                if (better) {
+                    best = lines
+                    bestValid = valid
+                }
+                android.util.Log.d(
+                    "WhaleLyric",
+                    "cand=$id lines=${lines.size} chars=${lines.count { it.chars.isNotEmpty() }} " +
+                        "first=${lines.first().timeMs} last=${lines.last().timeMs} valid=$valid $better",
+                )
+            }
+            android.util.Log.d(
+                "WhaleLyric",
+                "picked=${best.size} chars=${best.count { it.chars.isNotEmpty() }} " +
+                    "text0=${best.firstOrNull()?.text} textLast=${best.lastOrNull()?.text}",
+            )
+            best
+        }.getOrDefault(emptyList())
+    }
+
+    /**
+     * 一份歌词：优先逐字的 KRC（酷狗客户端用的就是它，每个字都带起止时间），
+     * 没有再退回 LRC。KRC 是加密的，密钥是酷狗客户端里写死的那串，按字节
+     * 循环异或、去掉开头的 "krc1" 就是明文。
+     */
+    private suspend fun downloadLyric(id: String, accessKey: String, song: Song): List<LyricLine>? {
+        // 先要逐字的 KRC。contenttype 0 才是加密二进制，等于 1 时接口直接给了
+        // 明文 LRC，按 LRC 解析就行。
+        val krc = downloadRaw(id, accessKey, "krc")
+        if (krc != null && krc.first == 0) {
+            val text = decodeKrc(krc.second)
+            if (!text.isNullOrBlank()) {
+                val lines = parseKrc(text, song)
+                if (lines.any { it.chars.isNotEmpty() }) return lines
+            }
+        }
+        val lrc = downloadRaw(id, accessKey, "lrc") ?: return null
+        val text = lrc.second.toString(Charsets.UTF_8)
+        if (text.isBlank()) return null
+        return parseLrc(text, song)
+    }
+
+    /** (contenttype, 原始字节)：0 = 加密 KRC，1 = 明文 LRC。 */
+    private suspend fun downloadRaw(id: String, accessKey: String, fmt: String): Pair<Int, ByteArray>? {
+        // client 必须是 android：pc 那份 contenttype 恒为 0 却也解不出东西，
+        // 移动端这一路才是客户端在用的（KuGouMusicApi 默认也是 android）。
+        val url = HttpUrl.Builder()
+            .scheme("https")
+            .host("lyrics.kugou.com")
+            .addPathSegment("download")
+            .addQueryParameter("ver", "1")
+            .addQueryParameter("client", "android")
+            .addQueryParameter("id", id)
+            .addQueryParameter("accesskey", accessKey)
+            .addQueryParameter("fmt", fmt)
+            .addQueryParameter("charset", "utf8")
+            .build()
+        val response = runCatching {
+            executeRaw(
+                Request.Builder().url(url)
                     .header("User-Agent", MOBILE_UA)
                     .get().build(),
             )
-            val content = download.text("content")
-            if (content.isBlank()) return@runCatching emptyList()
-            val text = String(android.util.Base64.decode(content, android.util.Base64.DEFAULT))
-            parseLrc(text, song)
-        }.getOrDefault(emptyList())
+        }.getOrNull() ?: return null
+        val content = response.text("content")
+        if (content.isBlank()) return null
+        val bytes = runCatching {
+            android.util.Base64.decode(content, android.util.Base64.DEFAULT)
+        }.getOrNull() ?: return null
+        val type = response.optInt("contenttype", if (fmt == "lrc") 1 else 0)
+        return type to bytes
+    }
+
+    /**
+     * KRC 解密，算法与 KuGouMusicApi 的 decodeLyrics() 一致：
+     * 跳过 4 字节 "krc1" 文件头 → 16 字节密钥循环异或 → zlib 解压。
+     *
+     * 第三步是整个流程里唯一的坑：异或完的正文以 78 9c 开头，是带 zlib 头的
+     * 流，用裸 deflate 去解会报「不支持的压缩方法」。必须用 Inflater 默认的
+     * zlib 模式（nowrap = false）。
+     */
+    private fun decodeKrc(raw: ByteArray): String? = runCatching {
+        val body = if (raw.size > 4) raw.copyOfRange(4, raw.size) else raw.copyOf()
+        for (i in body.indices) {
+            body[i] = (body[i].toInt() xor KRC_KEY[i % KRC_KEY.size].toInt()).toByte()
+        }
+        val inflater = java.util.zip.Inflater()
+        inflater.setInput(body)
+        val out = java.io.ByteArrayOutputStream(body.size * 5)
+        val buf = ByteArray(8192)
+        while (!inflater.finished()) {
+            val n = inflater.inflate(buf)
+            if (n <= 0) break
+            out.write(buf, 0, n)
+        }
+        inflater.end()
+        String(out.toByteArray(), Charsets.UTF_8)
+    }.getOrNull()
+
+    /**
+     * KRC 一行长这样：[起始ms,时长ms]<相对偏移,时长,0>字<...>字
+     * 偏移是相对这一行开头的毫秒数，换算成绝对时间才好在播放器上比对。
+     */
+    private fun parseKrc(text: String, song: Song): List<LyricLine> {
+        // 文件头 [offset:N] 是整份歌词的基准偏移，行首时间是相对它的毫秒数。
+        val offsetTag = Regex("^\\[offset:(-?\\d+)]")
+        val lineHead = Regex("^\\[(\\d+),(\\d+)(?:,\\d+)?]")
+        val charTag = Regex("<(-?\\d+),(-?\\d+),\\d+>([^<]*)")
+        val meta = Regex(
+            "^(作词|作曲|编曲|制作|监制|出品|发行|录音|混音|母带|和声|词曲|词|曲|演唱|原唱|" +
+                "OP|SP|ISRC)\\s*[:：]",
+            RegexOption.IGNORE_CASE,
+        )
+        val titleLine = "${song.artist} - ${song.title}".replace(" ", "")
+        var base = 0L
+        val out = ArrayList<LyricLine>()
+        text.lineSequence().forEach { raw ->
+            val line = raw.trim().removePrefix("\uFEFF")
+            offsetTag.find(line)?.let {
+                base = it.groupValues[1].toLongOrNull() ?: 0L
+                return@forEach
+            }
+            val head = lineHead.find(line) ?: return@forEach
+            val start = base + (head.groupValues[1].toLongOrNull() ?: return@forEach)
+            val chars = charTag.findAll(line).mapNotNull { m ->
+                val offset = m.groupValues[1].toLongOrNull() ?: return@mapNotNull null
+                val duration = m.groupValues[2].toLongOrNull() ?: 0L
+                val charText = m.groupValues[3]
+                if (charText.isEmpty()) return@mapNotNull null
+                LyricChar(
+                    startMs = start + offset,
+                    endMs = start + offset + duration.coerceAtLeast(1L),
+                    text = charText,
+                )
+            }.toList()
+            if (chars.isEmpty()) return@forEach
+            val content = chars.joinToString("") { it.text }.trim()
+            if (content.isEmpty()) return@forEach
+            if (content.replace(" ", "") == titleLine) return@forEach
+            if (meta.containsMatchIn(content)) return@forEach
+            out += LyricLine(start, content, chars)
+        }
+        return out.sortedBy { it.timeMs }
     }
 
     /**
@@ -1561,7 +1787,8 @@ class KuGouClient(context: Context) {
         if (songAuth.isBlank()) return null
         val key = md5("${song.hash.lowercase()}$SIGN_KEY_AUTH$APP_ID$mid${userId.coerceAtLeast(0)}")
 
-        for (quality in listOf("320", "128")) {
+        var fallback: PlaybackInfo? = null
+        for (quality in qualityCandidates()) {
             val urlJson = runCatching {
                 get(
                     "/tracker/v5/url",
@@ -1592,20 +1819,34 @@ class KuGouClient(context: Context) {
                         "key" to key,
                     ),
                 )
-            }.getOrNull() ?: continue
+            }.getOrNull()
+            if (urlJson == null) {
+                Log.d(TAG, "authorized quality=$quality -> request failed")
+                continue
+            }
             val url = extractUrl(urlJson)
-            if (url.isBlank()) continue
-            return PlaybackInfo(
+            if (url.isBlank()) {
+                Log.d(TAG, "authorized quality=$quality -> miss (errcode=${urlJson.int("errcode")})")
+                continue
+            }
+            val info = PlaybackInfo(
                 url = url,
                 durationMs = urlJson.long("timeLength", "timelength").takeIf { it > 0 } ?: song.durationMs,
-                bitrate = normalizeBitrate(urlJson.int("bitRate"), quality.toInt()),
+                bitrate = normalizeBitrate(urlJson.int("bitRate"), quality.toIntOrNull() ?: 128),
                 format = urlJson.text("extName").ifBlank { "mp3" },
                 coverUrl = song.coverUrl,
                 lyricTitle = song.title,
                 lyricArtist = song.artist,
             )
+            if (qualitySatisfied(quality, urlJson, url)) {
+                Log.d(TAG, "authorized quality=$quality -> hit ${info.format} ${info.bitrate}kbps")
+                return info
+            }
+            Log.d(TAG, "authorized quality=$quality -> below level (${info.format} ${info.bitrate}kbps), downgrade")
+            if (fallback == null) fallback = info
         }
-        return null
+        // 所有档位都没达标：退回第一个能播的地址，优先保证有声音。
+        return fallback
     }
 
     // ---------------------------------------------------------------------
@@ -1760,6 +2001,16 @@ class KuGouClient(context: Context) {
     // Parsing helpers
     // ---------------------------------------------------------------------
 
+    /**
+     * 比对歌词标题 / 歌手用的归一键：去括号补充（Live、KTV、伴奏…）、去标点空格、
+     * 统一大小写。这样「暗号 +Ⅳ」和「暗号」能拉开，「周婕纶」和「周杰伦」拉不开。
+     */
+    private fun lyricKey(value: String): String = value
+        .lowercase()
+        .replace(Regex("[（(\\[【].*?[）)\\]】]"), "")
+        .replace(Regex("[^\\p{IsHan}a-z0-9]"), "")
+        .trim()
+
     private fun parseLrc(text: String, song: Song): List<LyricLine> {
         val regex = Regex("\\[(\\d{1,2}):(\\d{2})(?:[.:](\\d{1,3}))?]")
         val map = LinkedHashMap<Long, String>()
@@ -1860,6 +2111,13 @@ class KuGouClient(context: Context) {
     }
 
     companion object {
+        private const val TAG = "WhaleBeat"
+
+        /** KRC 逐字歌词的异或密钥，循环使用。 */
+        private val KRC_KEY = byteArrayOf(
+            0x40, 0x47, 0x61, 0x77, 0x5e, 0x32, 0x74, 0x47,
+            0x51, 0x36, 0x31, 0x2d, 0xce.toByte(), 0xd2.toByte(), 0x6e, 0x69,
+        )
         // Hard stop for the playlist walkers: 60 pages of 120 is 7200 songs,
         // well past anything a person keeps in one list, and it guarantees the
         // loop cannot spin forever if the service keeps answering "full page".

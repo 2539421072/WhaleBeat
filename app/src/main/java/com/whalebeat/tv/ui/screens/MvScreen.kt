@@ -2,6 +2,8 @@ package com.whalebeat.tv.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -107,6 +109,7 @@ import com.whalebeat.tv.ui.components.Glyph
 import com.whalebeat.tv.ui.components.GlyphShape
 import com.whalebeat.tv.ui.components.formatDuration
 import com.whalebeat.tv.ui.theme.AppTheme
+import com.whalebeat.tv.ui.theme.motionSpec
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -520,8 +523,8 @@ fun MvScreen(
 
         AnimatedVisibility(
             visible = hudVisible && state.queue.isNotEmpty() && drawer == null && !controlsOpen,
-            enter = fadeIn(tween(220)),
-            exit = fadeOut(tween(420)),
+            enter = if (AppTheme.reducedMotion) EnterTransition.None else fadeIn(tween(220)),
+            exit = if (AppTheme.reducedMotion) ExitTransition.None else fadeOut(tween(420)),
             modifier = Modifier.align(Alignment.BottomStart),
         ) {
             MvHud(state = state)
@@ -529,8 +532,8 @@ fun MvScreen(
 
         AnimatedVisibility(
             visible = showHint && state.queue.isNotEmpty() && drawer == null && !controlsOpen,
-            enter = fadeIn(tween(400)),
-            exit = fadeOut(tween(600)),
+            enter = if (AppTheme.reducedMotion) EnterTransition.None else fadeIn(tween(400)),
+            exit = if (AppTheme.reducedMotion) ExitTransition.None else fadeOut(tween(600)),
             modifier = Modifier.align(Alignment.CenterEnd),
         ) {
             MvHint()
@@ -538,8 +541,8 @@ fun MvScreen(
 
         AnimatedVisibility(
             visible = controlsOpen && drawer == null && state.queue.isNotEmpty(),
-            enter = slideInVertically(tween(220)) { it } + fadeIn(tween(180)),
-            exit = slideOutVertically(tween(180)) { it } + fadeOut(tween(140)),
+            enter = if (AppTheme.reducedMotion) EnterTransition.None else slideInVertically(tween(220)) { it } + fadeIn(tween(180)),
+            exit = if (AppTheme.reducedMotion) ExitTransition.None else slideOutVertically(tween(180)) { it } + fadeOut(tween(140)),
             modifier = Modifier.align(Alignment.BottomCenter),
         ) {
             MvControlBar(
@@ -564,8 +567,8 @@ fun MvScreen(
 
         AnimatedVisibility(
             visible = drawer != null,
-            enter = slideInHorizontally(tween(240)) { it } + fadeIn(tween(160)),
-            exit = slideOutHorizontally(tween(180)) { it } + fadeOut(tween(140)),
+            enter = if (AppTheme.reducedMotion) EnterTransition.None else slideInHorizontally(tween(240)) { it } + fadeIn(tween(160)),
+            exit = if (AppTheme.reducedMotion) ExitTransition.None else slideOutHorizontally(tween(180)) { it } + fadeOut(tween(140)),
         ) {
             MvDrawer(
                 tab = drawer ?: lastTab,
@@ -957,7 +960,11 @@ private fun MvDrawer(
                             scaleX = 1.4f
                             scaleY = 1.4f
                         }
-                        .blur(44.dp, BlurredEdgeTreatment.Unbounded),
+                        // 实时模糊在弱机器上很贵（抽屉打开期间每帧都要糊一遍底图），流畅模式直接跳过。
+                        .then(
+                            if (AppTheme.reducedMotion) Modifier
+                            else Modifier.blur(44.dp, BlurredEdgeTreatment.Unbounded),
+                        ),
                 )
             } else {
                 Box(Modifier.fillMaxSize().background(Color(0xFF15181C)))
@@ -1384,12 +1391,12 @@ private fun MvDrawerRow(
 private fun MvVideoLayer(state: MvUiState, controller: MvPlayerController) {
     val videoAlpha by animateFloatAsState(
         targetValue = if (state.firstFrame) 1f else 0f,
-        animationSpec = tween(320),
+        animationSpec = motionSpec(tween(320)),
         label = "mvVideo",
     )
     val coverAlpha by animateFloatAsState(
         targetValue = if (state.firstFrame) 0f else 1f,
-        animationSpec = tween(320),
+        animationSpec = motionSpec(tween(320)),
         label = "mvCover",
     )
 

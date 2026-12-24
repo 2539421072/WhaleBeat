@@ -1,7 +1,10 @@
 package com.whalebeat.tv.ui.screens
 
 import android.content.SharedPreferences
+import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -9,6 +12,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -35,6 +39,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,11 +57,16 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.whalebeat.tv.BuildConfig
+import com.whalebeat.tv.CrashLogger
 import com.whalebeat.tv.api.ApiServer
+import com.whalebeat.tv.api.ThemeUploadServer
+import com.whalebeat.tv.data.AudioQuality
+import com.whalebeat.tv.ui.components.QrCode
 import com.whalebeat.tv.ui.components.TvButton
 import com.whalebeat.tv.ui.theme.AppTheme
 import com.whalebeat.tv.ui.theme.CardBottom
@@ -66,7 +76,9 @@ import com.whalebeat.tv.ui.theme.Foam
 import com.whalebeat.tv.ui.theme.Line
 import com.whalebeat.tv.ui.theme.Mist
 import com.whalebeat.tv.ui.theme.WhaleBlue
+import com.whalebeat.tv.ui.theme.motionSpec
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * Everything that used to hide behind the day/night icon, plus the knobs the
@@ -78,12 +90,45 @@ import kotlinx.coroutines.delay
 fun SettingsScreen(
     onBack: () -> Unit,
     restoreFocus: FocusRequester,
+    autoFocus: Boolean = true,
 ) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("whale_settings", 0) }
     var showApiSheet by remember { mutableStateOf(false) }
+    var showBgSheet by remember { mutableStateOf(false) }
+    var showCrashSheet by remember { mutableStateOf(false) }
+    var bgError by remember { mutableStateOf<String?>(null) }
+    // 播放音质：默认「无损优先」，写进 whale_settings，KuGouClient 每次解析播放地址时读。
+    var quality by remember { mutableStateOf(AudioQuality.fromKey(prefs.getString("audio_quality", null))) }
+    var crashLogs by remember { mutableStateOf(CrashLogger.logs(context)) }
 
+    fun applyBackground(path: String) {
+        AppTheme.backgroundPath = path
+        prefs.edit().putString("custom_bg", path).apply()
+    }
+
+    // 系统文件管理器选图：复制到应用私有目录，避免重启/撤权后图片失效
+    val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) {
+            val ok = runCatching {
+                val dest = ThemeUploadServer.backgroundFile(context)
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    dest.outputStream().use { output -> input.copyTo(output) }
+                    true
+                } ?: false
+            }.getOrDefault(false)
+            if (ok) {
+                bgError = null
+                applyBackground(ThemeUploadServer.backgroundFile(context).absolutePath)
+            } else {
+                bgError = "读取图片失败，换一张试试"
+            }
+        }
+    }
+
+    // 从胶囊点进来时不抢焦点（焦点留在胶囊按钮上），用户按方向键自己进设置页。
     LaunchedEffect(Unit) {
+        if (!autoFocus) return@LaunchedEffect
         delay(150)
         runCatching { restoreFocus.requestFocus() }
     }
@@ -94,34 +139,7 @@ fun SettingsScreen(
             .padding(start = 44.dp, end = 44.dp, top = 16.dp, bottom = 24.dp),
     ) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(CardTop.copy(alpha = if (AppTheme.isDark) 0.10f else 0.7f))
-                        .border(1.dp, Line, CircleShape)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = onBack,
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.Filled.ArrowBack, contentDescription = "返回", tint = Foam, modifier = Modifier.size(19.dp))
-                }
-                Spacer(Modifier.width(14.dp))
-                Column {
-                    Text("设置", color = Foam, fontSize = 30.sp, fontWeight = FontWeight.Bold, lineHeight = 34.sp)
-                    Text(
-                        "外观与播放页的调节都在这里",
-                        color = Dim,
-                        fontSize = 12.sp,
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(22.dp))
+            Spacer(Modifier.height(12.dp))
 
             SettingsGroup {
                 SettingsRow(
@@ -156,7 +174,7 @@ fun SettingsScreen(
 
                 SettingsRow(
                     title = "流畅模式",
-                    hint = "关掉首页水波动画；机器吃力的电视建议开启",
+                    hint = "关掉全部装饰动画：页面转场、卡片翻面、实时模糊、焦点缩放、首页水波；机器吃力的电视建议开启",
                 ) {
                     Segmented(
                         options = listOf("关闭", "开启"),
@@ -183,32 +201,6 @@ fun SettingsScreen(
                 }
 
                 SettingsRow(
-                    title = "MV 优先版本",
-                    hint = "同一首歌有多支 MV 时，歌单逐首匹配优先挑哪一类",
-                ) {
-                    Segmented(
-                        options = listOf("原版优先", "KTV 优先"),
-                        selected = if (AppTheme.mvKtvFirst) 1 else 0,
-                        onSelect = { i ->
-                            AppTheme.mvKtvFirst = i == 1
-                            prefs.edit().putBoolean("mv_ktv_first", AppTheme.mvKtvFirst).apply()
-                        },
-                    )
-                }
-
-                SettingsRow(
-                    title = "KTV 字幕偏移",
-                    hint = "KTV 页控制条里用 − / + 微调，±2 秒内每档 0.5 秒；正数 = 字幕提前",
-                ) {
-                    Text(
-                        text = "%+.1f s".format(AppTheme.lyricOffsetMs / 1000f),
-                        color = if (AppTheme.isDark) Color.White else Color(0xFF101828),
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-
-                SettingsRow(
                     title = "歌词页背景模糊",
                     hint = "0 最清晰、100 最模糊；左 / 右微调，OK 快速切换档位",
                 ) {
@@ -219,6 +211,101 @@ fun SettingsScreen(
                             prefs.edit().putInt("lyric_blur", v).apply()
                         },
                     )
+                }
+
+                SettingsRow(
+                    title = "主题背景",
+                    hint = when {
+                        bgError != null -> bgError!!
+                        AppTheme.backgroundPath != null -> "已使用自定义背景图，可在主页看到"
+                        else -> "默认深海 / 纸感背景；也可以选图或手机扫码上传自己的图片"
+                    },
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TvButton(
+                            text = "选择图片",
+                            onClick = { runCatching { pickImage.launch(arrayOf("image/*")) } },
+                            primary = AppTheme.backgroundPath == null,
+                            compact = true,
+                        )
+                        TvButton(
+                            text = "扫码上传",
+                            onClick = { showBgSheet = true },
+                            primary = false,
+                            compact = true,
+                        )
+                        if (AppTheme.backgroundPath != null) {
+                            TvButton(
+                                text = "恢复默认",
+                                onClick = {
+                                    AppTheme.backgroundPath = null
+                                    prefs.edit().remove("custom_bg").apply()
+                                    runCatching { ThemeUploadServer.backgroundFile(context).delete() }
+                                },
+                                primary = false,
+                                compact = true,
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(18.dp))
+
+            SettingsGroup {
+                SettingsRow(
+                    title = "播放音质",
+                    hint = when (quality) {
+                        AudioQuality.Best -> "从蝰蛇超清开始往下试；拿不到自动降档"
+                        AudioQuality.HiRes -> "优先 Hi-Res，往下依次无损 / 320 / 128"
+                        AudioQuality.Lossless -> "默认档：优先无损，往下依次 320 / 128"
+                        AudioQuality.Q320 -> "最高 320kbps；拿不到就降到 128"
+                        AudioQuality.Q128 -> "只用 128kbps，省流"
+                    },
+                ) {
+                    Segmented(
+                        options = AudioQuality.values().map { it.label },
+                        selected = AudioQuality.values().indexOf(quality).coerceAtLeast(0),
+                        onSelect = { i ->
+                            val picked = AudioQuality.values()[i]
+                            quality = picked
+                            prefs.edit().putString("audio_quality", picked.key).apply()
+                        },
+                    )
+                }
+
+                SettingsRow(
+                    title = "崩溃日志",
+                    hint = crashLogs.firstOrNull()?.let { file ->
+                        val summary = CrashLogger.summarize(file)
+                        "最近一次：${if (summary.length > 48) summary.take(48) + "…" else summary}"
+                    } ?: "暂无崩溃记录",
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TvButton(
+                            text = "查看",
+                            onClick = { showCrashSheet = true },
+                            primary = crashLogs.isNotEmpty(),
+                            compact = true,
+                        )
+                        if (crashLogs.isNotEmpty()) {
+                            TvButton(
+                                text = "清空",
+                                onClick = {
+                                    CrashLogger.clear(context)
+                                    crashLogs = CrashLogger.logs(context)
+                                },
+                                primary = false,
+                                compact = true,
+                            )
+                        }
+                    }
                 }
             }
 
@@ -283,6 +370,101 @@ fun SettingsScreen(
 
     if (showApiSheet) {
         ApiInfoSheet(onDismiss = { showApiSheet = false })
+    }
+    if (showBgSheet) {
+        BackgroundUploadSheet(
+            onApplied = { path -> bgError = null; applyBackground(path) },
+            onDismiss = { showBgSheet = false },
+        )
+    }
+    if (showCrashSheet) {
+        CrashLogSheet(onDismiss = { showCrashSheet = false })
+    }
+}
+
+/** 手机扫码上传主题背景：本地起一个临时上传页，电视上展示对应二维码。 */
+@Composable
+private fun BackgroundUploadSheet(
+    onApplied: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    BackHandler { onDismiss() }
+    val context = LocalContext.current
+    val closeFocus = remember { FocusRequester() }
+    var uploadUrl by remember { mutableStateOf("") }
+    var uploaded by remember { mutableStateOf(false) }
+    val appliedRef = remember { androidx.compose.runtime.mutableStateOf(onApplied) }
+    appliedRef.value = onApplied
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        uploadUrl = runCatching {
+            ThemeUploadServer.start(context.applicationContext) { path ->
+                uploaded = true
+                appliedRef.value(path)
+            }
+        }.getOrDefault("")
+        onDispose { runCatching { ThemeUploadServer.stop() } }
+    }
+    LaunchedEffect(Unit) { closeFocus.requestFocus() }
+
+    val veil = Color(0xE6070C16)
+    val cardSolid = if (AppTheme.isDark) Color(0xFF0E1626) else Color(0xFFFFFFFF)
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(veil)
+            .onPreviewKeyEvent { event ->
+                val isDpad = event.key == Key.DirectionUp || event.key == Key.DirectionDown ||
+                    event.key == Key.DirectionLeft || event.key == Key.DirectionRight
+                if (isDpad && event.type == KeyEventType.KeyDown) {
+                    closeFocus.requestFocus()
+                    true
+                } else {
+                    false
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            Modifier
+                .width(620.dp)
+                .clip(RoundedCornerShape(26.dp))
+                .background(cardSolid)
+                .border(1.dp, Line, RoundedCornerShape(26.dp))
+                .padding(horizontal = 32.dp, vertical = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text("扫码上传主题背景", color = Foam, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "用手机扫下面二维码（需与电视连同一个 Wi-Fi），在网页里选一张图片上传，电视上的背景会立刻更换。",
+                color = Mist,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+            )
+            Spacer(Modifier.height(18.dp))
+            if (uploadUrl.isNotBlank()) {
+                QrCode(text = uploadUrl, modifier = Modifier.size(230.dp), sizePx = 640)
+                Spacer(Modifier.height(10.dp))
+                Text(uploadUrl, color = Dim, fontSize = 12.sp)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    if (uploaded) "已收到图片并应用！手机端还会显示“上传成功”" else "等待手机上传…",
+                    color = if (uploaded) Color(0xFF4FE3FF) else Mist,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            } else {
+                Text("局域网服务启动失败，请改用「选择图片」", color = Color(0xFFFF7A90), fontSize = 14.sp)
+            }
+            Spacer(Modifier.height(20.dp))
+            TvButton(
+                text = "完成",
+                onClick = onDismiss,
+                modifier = Modifier.focusRequester(closeFocus),
+                primary = true,
+                compact = true,
+            )
+        }
     }
 }
 
@@ -450,7 +632,8 @@ private fun Segmented(
                     .border(
                         if (focused) 2.dp else 0.dp,
                         if (focused) {
-                            if (AppTheme.isDark) Color.White else WhaleBlue
+                            // 已选中的深色胶囊上用白色选框，未选中的浅底上用鲸蓝，避免选框与底色同色而“消失”
+                            if (on) Color.White else if (AppTheme.isDark) Color.White else WhaleBlue
                         } else {
                             Color.Transparent
                         },
@@ -463,7 +646,7 @@ private fun Segmented(
                 Text(
                     label,
                     color = when {
-                        on -> if (AppTheme.isDark) Color(0xFF111111) else Color.White
+                        on -> Color.White
                         focused -> Foam
                         else -> Mist
                     },
@@ -479,7 +662,7 @@ private fun Segmented(
 private fun BlurControl(value: Int, onChange: (Int) -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
-    val glow by animateFloatAsState(if (focused) 1f else 0f, tween(140), label = "blurFocus")
+    val glow by animateFloatAsState(if (focused) 1f else 0f, motionSpec(tween(140)), label = "blurFocus")
 
     Row(
         Modifier
@@ -537,5 +720,143 @@ private fun BlurControl(value: Int, onChange: (Int) -> Unit) {
         }
         Spacer(Modifier.width(12.dp))
         Text("$value%", color = if (focused) Foam else Mist, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+/**
+ * 崩溃日志查看面板：最新一条在前，可以翻看历史（最多保留 10 条）。
+ * 文本区自己吃上下键做滚动，返回键直接关闭。
+ */
+@Composable
+private fun CrashLogSheet(onDismiss: () -> Unit) {
+    BackHandler { onDismiss() }
+    val context = LocalContext.current
+    val closeFocus = remember { FocusRequester() }
+    val scope = rememberCoroutineScope()
+    val logs = remember { CrashLogger.logs(context) }
+    var index by remember { mutableStateOf(0) }
+    val current = logs.getOrNull(index)
+    val scroll = rememberScrollState()
+    val textInteraction = remember { MutableInteractionSource() }
+    val textFocused by textInteraction.collectIsFocusedAsState()
+
+    LaunchedEffect(index) { scroll.scrollTo(0) }
+    LaunchedEffect(Unit) {
+        delay(150)
+        runCatching { closeFocus.requestFocus() }
+    }
+
+    val veil = if (AppTheme.isDark) Color(0xFF070C16) else Color(0xFFF7F9FC)
+    val cardSolid = if (AppTheme.isDark) Color(0xFF0E1626) else Color(0xFFFFFFFF)
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(veil)
+            .onPreviewKeyEvent { event ->
+                val isDpad = event.key == Key.DirectionUp || event.key == Key.DirectionDown ||
+                    event.key == Key.DirectionLeft || event.key == Key.DirectionRight
+                // 没有日志时面板里只有「关闭」一个可聚焦的东西：方向键一律把焦点按回它。
+                if (isDpad && event.type == KeyEventType.KeyDown && current == null) {
+                    closeFocus.requestFocus()
+                    true
+                } else {
+                    false
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            Modifier
+                .width(920.dp)
+                .clip(RoundedCornerShape(26.dp))
+                .background(cardSolid)
+                .border(1.dp, Line, RoundedCornerShape(26.dp))
+                .padding(30.dp),
+        ) {
+            Text("崩溃日志", color = Foam, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                if (logs.isEmpty()) {
+                    "还没有崩溃记录。App 异常退出时会把设备信息和完整堆栈写到本机，下次打开可以在这里查看。"
+                } else {
+                    "共 ${logs.size} 条（最多保留最近 10 条）· 正在看第 ${index + 1} 条"
+                },
+                color = Mist,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+            )
+            Spacer(Modifier.height(16.dp))
+
+            if (current != null) {
+                val body = remember(current) { CrashLogger.readText(current) }
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(360.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(if (AppTheme.isDark) Color(0x14FFFFFF) else Color(0x0B101828))
+                        .border(
+                            if (textFocused) 2.dp else 1.dp,
+                            if (textFocused) WhaleBlue else Line,
+                            RoundedCornerShape(16.dp),
+                        )
+                        .focusable(interactionSource = textInteraction)
+                        .onPreviewKeyEvent { event ->
+                            if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                            when (event.key) {
+                                Key.DirectionUp -> {
+                                    scope.launch { scroll.animateScrollBy(-180f) }
+                                    true
+                                }
+
+                                Key.DirectionDown -> {
+                                    scope.launch { scroll.animateScrollBy(180f) }
+                                    true
+                                }
+
+                                else -> false
+                            }
+                        }
+                        .verticalScroll(scroll)
+                        .padding(14.dp),
+                ) {
+                    Text(
+                        body,
+                        color = Foam,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(current.absolutePath, color = Dim, fontSize = 10.sp)
+                Spacer(Modifier.height(18.dp))
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (logs.size > 1) {
+                    TvButton(
+                        text = "上一条",
+                        onClick = { index = (index - 1).coerceAtLeast(0) },
+                        primary = false,
+                        compact = true,
+                    )
+                    TvButton(
+                        text = "下一条",
+                        onClick = { index = (index + 1).coerceAtMost(logs.lastIndex) },
+                        primary = false,
+                        compact = true,
+                    )
+                }
+                TvButton(
+                    text = "关闭",
+                    onClick = onDismiss,
+                    modifier = Modifier.focusRequester(closeFocus),
+                    primary = true,
+                    compact = true,
+                )
+            }
+        }
     }
 }

@@ -1,6 +1,8 @@
 package com.whalebeat.tv.ui.theme
 
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.animation.core.AnimationSpec
+import androidx.compose.animation.core.snap
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
@@ -42,6 +44,9 @@ object AppTheme {
     /** 顶栏那只小桌宠（设置按钮左边）的开关。 */
     var petEnabled by mutableStateOf(true)
 
+    /** 自定义主题背景图的本地绝对路径；null 表示使用默认深海/纸感背景。 */
+    var backgroundPath by mutableStateOf<String?>(null)
+
     /**
      * 局域网语音 API 的开关。关掉就停止监听 8765（不占端口、不起线程），
      * 播放和界面完全不受影响；需要外部控制时再打开即可。
@@ -71,8 +76,26 @@ object AppTheme {
      */
     var lyricOffsetMs by mutableLongStateOf(0L)
 
+    /**
+     * KTV 页歌词字号倍率，1.0 = 主句 48sp / 下一句 27sp。
+     *
+     * 电视观看距离远，又常被 MV 画面抢注意力，默认给了比播放页更大的字；
+     * 觉得还不够或嫌挤，在设置里四档调。
+     */
+    var ktvLyricScale by mutableFloatStateOf(1f)
+
     val fontScaleOptions = listOf(1.0f to "标准", 1.15f to "大", 1.3f to "特大")
 }
+
+/**
+ * 流畅模式下的动画退化：打开「流畅模式」时，所有 tween 动画退化成 snap（瞬时到位），
+ * 弱机器上不再为焦点缩放、抽屉滑入、卡片翻面这类装饰动画付出动画帧。
+ *
+ * 用法：`animateFloatAsState(target, motionSpec(tween(150)), label = "x")`
+ */
+@Composable
+fun <T> motionSpec(spec: AnimationSpec<T>): AnimationSpec<T> =
+    if (AppTheme.reducedMotion) snap() else spec
 
 // ---------------------------------------------------------------------------
 // Dark "deep sea" palette

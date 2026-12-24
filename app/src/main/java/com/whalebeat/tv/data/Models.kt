@@ -91,6 +91,17 @@ data class PlaybackInfo(
 data class LyricLine(
     val timeMs: Long,
     val text: String,
+    /**
+     * 逐字时间轴（酷狗 KRC 才有，LRC 是空的）。有它才能按字推进高亮——
+     * 每个字唱多久就用多久，而不是把一句按字数均分。
+     */
+    val chars: List<LyricChar> = emptyList(),
+)
+
+data class LyricChar(
+    val startMs: Long,
+    val endMs: Long,
+    val text: String,
 )
 
 data class AccountState(

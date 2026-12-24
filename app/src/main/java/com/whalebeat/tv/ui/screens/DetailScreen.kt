@@ -1,5 +1,6 @@
 package com.whalebeat.tv.ui.screens
 
+import com.whalebeat.tv.ui.components.TopFocusAnchor
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -78,6 +79,7 @@ fun DetailScreen(
         contentPadding = PaddingValues(start = 44.dp, end = 44.dp, top = 2.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        item("topAnchor") { TopFocusAnchor() }
         item("header") {
             Column {
                 Row(

@@ -72,8 +72,44 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             playerManager,
         ).also { ktvInstance = it }
 
-    var screen by mutableStateOf<Screen>(Screen.Home)
+    /** 启动默认落在「我的」页（Library），而不是日推海报墙。 */
+    var screen by mutableStateOf<Screen>(Screen.Library)
         private set
+
+    /** 最近一次停留的普通一级页面（带左侧胶囊）。日推海报墙是全屏页，按返回时回到这里。 */
+    var lastNonHomeRoot by mutableStateOf<Screen>(Screen.Library)
+        private set
+
+    /**
+     * 当前页面是不是从左侧胶囊点进来的（或刚从全屏页退回来）。
+     *
+     * 这两种情况都不抢焦点——焦点留在胶囊按钮上，用户按方向键自己进页面；
+     * 冷启动、从详情返回时仍然是 false，页面照常把焦点还给自己。
+     */
+    var enteredFromNav by mutableStateOf(false)
+        private set
+
+    /**
+     * 最近一次是从哪个全屏页（日推 / 歌词 / MV / KTV）退出来的。
+     *
+     * 退出全屏页同样不抢普通页的焦点，焦点还给胶囊里刚才那颗按钮，由 UI 层读取这个值去抓。
+     */
+    var exitedFullscreen by mutableStateOf<Screen?>(null)
+        private set
+
+    /** 麦动 KTV 曲库（Muse 同步 + 本地索引），首次进入 KTV 页才创建。 */
+    val ktvCatalog: com.whalebeat.tv.data.KtvCatalog by lazy {
+        com.whalebeat.tv.data.KtvCatalog(getApplication())
+    }
+
+    /** 真 KTV 页的 ExoPlayer：懒建，没人进 KTV 时不多养一个播放器。 */
+    private var ktvPlayInstance: com.whalebeat.tv.player.KtvPlayback? = null
+    val ktvPlay: com.whalebeat.tv.player.KtvPlayback
+        get() = ktvPlayInstance ?: com.whalebeat.tv.player.KtvPlayback(getApplication()).also {
+            // 取不到源时播放层要靠曲库找同名其它版本
+            it.catalog = ktvCatalog
+            ktvPlayInstance = it
+        }
 
     var home by mutableStateOf(HomeFeed())
         private set
@@ -95,6 +131,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var userPlaylistsError by mutableStateOf<String?>(null)
         private set
+
+    // 「我的」页上次聚焦的歌单下标。故意不是 Compose 状态：只在进出页面时读一次，
+    // 从歌单详情返回时把焦点还给原来那张卡片，写它不应该触发重组。
+    var libraryFocusIndex: Int = 0
 
     var ranks by mutableStateOf<List<Rank>>(emptyList())
         private set
@@ -302,6 +342,31 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
+     * 猜你喜欢续拉：再要一批，去重后接到已有列表后面（最多攒到 [GUESS_MAX] 首）。
+     *
+     * 私人 FM 每调一次只回 5 首，所以每批内部仍然是串行多轮、不是并发；
+     * 墙面那边每次切到「猜你喜欢」发现不够就调一次，歌多了墙上重复就少。
+     */
+    fun appendGuess() {
+        if (guessLoading) return
+        if (guess.size >= GUESS_MAX) return
+        guessLoading = true
+        viewModelScope.launch {
+            runCatching { api.guessYouLike() }
+                .onSuccess { feed ->
+                    val seen = guess.mapTo(HashSet()) { it.hash }
+                    val merged = guess + feed.songs.filter { seen.add(it.hash) }
+                    guess = merged.take(GUESS_MAX)
+                    if (guessNote.isBlank()) guessNote = feed.note
+                    guessLoading = false
+                }
+                .onFailure {
+                    guessLoading = false
+                }
+        }
+    }
+
+    /**
      * 爱心按钮：在账号的「我喜欢」里加上 / 去掉当前这首。
      *
      * 成功不弹任何文字——按钮变红 / 变空心本身就是反馈。只有失败或还没登录
@@ -428,8 +493,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun openRoot(target: Screen) {
+    fun openRoot(target: Screen, fromNav: Boolean = false) {
+        val currentRoot = selectedRoot()
+        if (currentRoot != Screen.Home && !currentRoot.isImmersivePage()) {
+            lastNonHomeRoot = currentRoot
+        }
         stack.clear()
+        enteredFromNav = fromNav
+        exitedFullscreen = null
         screen = target
         when (target) {
             Screen.Playlists -> loadPlaylists()
@@ -439,14 +510,25 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** 关闭日推/MV/KTV/歌词页等全屏页：回到最近停留的普通页面，左侧胶囊随之恢复。 */
+    fun exitFullscreen() {
+        val from = screen
+        val target = lastNonHomeRoot.takeIf { it != Screen.Home && !it.isImmersivePage() } ?: Screen.Playlists
+        // 退回来也不抢普通页的焦点：焦点还给胶囊里刚才那颗按钮。
+        openRoot(target, fromNav = true)
+        exitedFullscreen = from
+    }
+
     fun openPlaylist(playlist: Playlist) {
         stack.addLast(screen)
+        enteredFromNav = false
         screen = Screen.PlaylistDetail(playlist)
         loadPlaylist(playlist)
     }
 
     fun openRank(rank: Rank) {
         stack.addLast(screen)
+        enteredFromNav = false
         screen = Screen.RankDetail(rank)
         loadRank(rank)
     }
@@ -579,13 +661,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** 详情页（歌单 / 榜单）开着时返回键先回上一层，而不是直接退出。 */
+    val canGoBack: Boolean get() = stack.isNotEmpty()
+
     /** Returns true when the back press was consumed. */
     fun back(): Boolean {
         if (stack.isNotEmpty()) {
+            enteredFromNav = false
             screen = stack.removeLast()
             return true
         }
         return if (screen != Screen.Home) {
+            val currentRoot = selectedRoot()
+            if (currentRoot != Screen.Home && !currentRoot.isImmersivePage()) {
+                lastNonHomeRoot = currentRoot
+            }
+            enteredFromNav = false
             screen = Screen.Home
             true
         } else {
@@ -599,14 +690,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         else -> s
     }
 
+    private fun Screen.isImmersivePage(): Boolean =
+        this == Screen.Mv || this == Screen.Ktv || this == Screen.NowPlaying
+
     override fun onCleared() {
         mvInstance?.release()
         ktvInstance?.release()
+        ktvPlayInstance?.release()
         super.onCleared()
     }
 
     companion object {
         /** 酷狗 /v2/search/song 一页最多就 30 首，要多要得翻页。 */
         const val SEARCH_PAGE_SIZE = 30
+
+        /** 猜你喜欢墙面最多攒多少首（每次切过去不够就再要一批）。 */
+        const val GUESS_MAX = 90
     }
 }

@@ -1,5 +1,6 @@
 package com.whalebeat.tv.ui.screens
 
+import com.whalebeat.tv.ui.components.TopFocusAnchor
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -59,6 +60,8 @@ fun PlaylistsScreen(
 ) {
     val firstFocus = remember { FocusRequester() }
     LaunchedEffect(vm.playlists.size) {
+        // 从胶囊点进来时焦点留在胶囊按钮上，不往列表里跳。
+        if (vm.enteredFromNav) return@LaunchedEffect
         if (vm.playlists.isNotEmpty()) {
             kotlinx.coroutines.delay(180)
             runCatching { firstFocus.requestFocus() }
@@ -73,30 +76,7 @@ fun PlaylistsScreen(
         horizontalArrangement = Arrangement.spacedBy(15.dp),
         verticalArrangement = Arrangement.spacedBy(17.dp),
     ) {
-        item(span = { GridItemSpan(maxLineSpan) }, key = "header") {
-            Row(
-                Modifier.fillMaxWidth().padding(bottom = 2.dp),
-                verticalAlignment = Alignment.Bottom,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    SectionHeader(
-                        title = "海风歌单",
-                        subtitle = "从酷狗每日精选里，挑一张适合今晚的",
-                    )
-                }
-                if (vm.playlistsLoading) {
-                    PulsingDots(Modifier.padding(bottom = 6.dp))
-                }
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    "共 ${vm.playlists.size} 张",
-                    color = Dim,
-                    fontSize = 11.sp,
-                    modifier = Modifier.padding(bottom = 8.dp),
-                )
-            }
-        }
-
+        item(span = { GridItemSpan(maxLineSpan) }, key = "topAnchor") { TopFocusAnchor() }
         if (vm.playlistsError != null && vm.playlists.isEmpty()) {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Column(Modifier.fillMaxWidth()) {
@@ -141,21 +121,6 @@ fun PlaylistsScreen(
                             modifier = Modifier.fillMaxSize(),
                             shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
                         )
-                        Box(
-                            Modifier
-                                .align(Alignment.TopStart)
-                                .padding(9.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(Color(0xB3050A16))
-                                .padding(horizontal = 7.dp, vertical = 3.dp),
-                        ) {
-                            Text(
-                                if (playlist.isUserPlaylist) "我的" else "歌单",
-                                color = IceBlue,
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
                         Box(
                             Modifier
                                 .align(Alignment.BottomEnd)

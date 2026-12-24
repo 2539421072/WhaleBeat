@@ -5,6 +5,8 @@ import android.graphics.Bitmap
 import android.media.AudioManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -101,6 +103,7 @@ import com.whalebeat.tv.ui.components.TvButton
 import com.whalebeat.tv.ui.components.WhaleMark
 import com.whalebeat.tv.ui.components.formatDuration
 import com.whalebeat.tv.ui.theme.AppTheme
+import com.whalebeat.tv.ui.theme.motionSpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -172,7 +175,13 @@ fun PlayerScreen(
             runCatching { playFocus.requestFocus() }
         }
     }
-    BackHandler(enabled = queueOpen) { queueOpen = false }
+    BackHandler {
+        if (queueOpen) {
+            queueOpen = false
+        } else {
+            onClose()
+        }
+    }
 
     Box(Modifier.fillMaxSize().background(Color(0xFF101216))) {
         backdrop?.let { bd ->
@@ -259,8 +268,8 @@ fun PlayerScreen(
         if (queueOpen) {
             AnimatedVisibility(
                 visible = true,
-                enter = slideInHorizontally(tween(220)) { it } + fadeIn(tween(160)),
-                exit = slideOutHorizontally(tween(180)) { it } + fadeOut(tween(140)),
+                enter = if (AppTheme.reducedMotion) EnterTransition.None else slideInHorizontally(tween(220)) { it } + fadeIn(tween(160)),
+                exit = if (AppTheme.reducedMotion) ExitTransition.None else slideOutHorizontally(tween(180)) { it } + fadeOut(tween(140)),
             ) {
                 QueueSheet(
                     queue = state.queue,
@@ -476,7 +485,7 @@ private fun PlayerControl(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
-    val ring by animateFloatAsState(if (focused) 1f else 0f, tween(130), label = "controlRing")
+    val ring by animateFloatAsState(if (focused) 1f else 0f, motionSpec(tween(130)), label = "controlRing")
     val box = iconSize + 20.dp
     val base = tint ?: Color.White
 
@@ -563,7 +572,7 @@ private fun HairlineBar(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
-    val glow by animateFloatAsState(if (focused) 1f else 0f, tween(130), label = "barGlow")
+    val glow by animateFloatAsState(if (focused) 1f else 0f, motionSpec(tween(130)), label = "barGlow")
 
     Box(
         Modifier

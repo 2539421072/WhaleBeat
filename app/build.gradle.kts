@@ -22,14 +22,13 @@ android {
         applicationId = "com.whalebeat.tv"
         minSdk = 21
         targetSdk = 34
-        versionCode = 23
-        versionName = "1.6.0"
+        versionCode = 24
+        versionName = "2.0.0"
 
-        // The client is written in pure Kotlin/Java. Restricting packaged native
-        // libraries to armeabi-v7a keeps the deliverable compatible with 32-bit
-        // Android TV boxes while the DEX code itself stays ABI independent.
+        // Native libs: arm64-v8a carries the FFmpeg MP2 software decoder used by
+        // the KTV player; armeabi-v7a stays in the filter for older TV boxes.
         ndk {
-            abiFilters += listOf("armeabi-v7a")
+            abiFilters += listOf("armeabi-v7a", "arm64-v8a")
         }
     }
 
@@ -127,6 +126,8 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("androidx.media3:media3-exoplayer:1.3.1")
     implementation("androidx.media3:media3-common:1.3.1")
+    // 离线二维码生成（KTV 扫码点歌、设置页扫码上传主题背景）
+    implementation(files("libs/zxing-core-3.5.3.jar"))
 
     debugImplementation("androidx.compose.ui:ui-tooling:1.6.0")
 }

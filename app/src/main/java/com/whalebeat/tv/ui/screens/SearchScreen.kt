@@ -1,5 +1,6 @@
 package com.whalebeat.tv.ui.screens
 
+import com.whalebeat.tv.ui.components.TopFocusAnchor
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -88,6 +89,12 @@ fun SearchScreen(
     val firstResultFocus = remember { FocusRequester() }
     val searchButtonFocus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
+    // 从胶囊点进来时焦点留在胶囊按钮上；只有用户在本页自己发起过搜索，才把焦点交给第一条结果。
+    var searchedHere by remember { mutableStateOf(false) }
+    val search: (String) -> Unit = { keyword ->
+        searchedHere = true
+        vm.search(keyword)
+    }
     val leaveDown: () -> Unit = {
         when {
             vm.searchResults.isNotEmpty() -> runCatching { firstResultFocus.requestFocus() }
@@ -98,6 +105,7 @@ fun SearchScreen(
     val leaveUp: () -> Unit = { onFocusTopBar() }
 
     LaunchedEffect(vm.searchResults.size, vm.hasSearched, vm.hotWords.size) {
+        if (vm.enteredFromNav && !searchedHere) return@LaunchedEffect
         kotlinx.coroutines.delay(160)
         if (vm.searchResults.isNotEmpty()) {
             runCatching { firstResultFocus.requestFocus() }
@@ -111,28 +119,14 @@ fun SearchScreen(
             .fillMaxSize()
             .padding(horizontal = 44.dp),
     ) {
-        Row(
-            Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 12.dp),
-            verticalAlignment = Alignment.Bottom,
-        ) {
-            SectionHeader(
-                title = "搜索",
-                subtitle = "输入歌名、歌手，或直接点一个热搜词",
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                "遥控器输入不方便？试试外接键盘，或直接点一个热搜词",
-                color = Dim.copy(alpha = 0.75f),
-                fontSize = 10.sp,
-            )
-        }
+        Spacer(Modifier.height(12.dp))
 
         SearchField(
             value = vm.searchText,
             onValueChange = { vm.searchText = it },
             onSearch = {
                 keyboard?.hide()
-                vm.search(vm.searchText)
+                search(vm.searchText)
             },
             onLeaveDown = leaveDown,
             onLeaveUp = leaveUp,
@@ -158,14 +152,14 @@ fun SearchScreen(
                         word = word,
                         modifier = if (index == 0) Modifier.focusRequester(hotFocus) else Modifier,
                         onUp = onFocusTopBar,
-                        onClick = { vm.search(word) },
+                        onClick = { search(word) },
                     )
                 }
             }
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                 vm.hotWords.drop(4).take(4).forEach { word ->
-                    HotChip(word = word, onUp = onFocusTopBar, onClick = { vm.search(word) })
+                    HotChip(word = word, onUp = onFocusTopBar, onClick = { search(word) })
                 }
             }
         }
@@ -185,7 +179,13 @@ fun SearchScreen(
         } else if (vm.searchError != null) {
             EmptyState("搜索被浪打断了", vm.searchError.orEmpty())
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                TvButton("重新搜索", vm::retrySearch)
+                TvButton(
+                    text = "重新搜索",
+                    onClick = {
+                        searchedHere = true
+                        vm.retrySearch()
+                    },
+                )
             }
         } else if (vm.hasSearched && vm.searchResults.isEmpty()) {
             EmptyState(
@@ -224,6 +224,7 @@ fun SearchScreen(
                 contentPadding = PaddingValues(bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                item(key = "topAnchor") { TopFocusAnchor() }
                 itemsIndexed(vm.searchResults, key = { _, song -> song.hash + song.id }) { index, song ->
                     SongRow(
                         index = index,
